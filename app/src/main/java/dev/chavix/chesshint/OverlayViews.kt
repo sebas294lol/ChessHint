@@ -158,7 +158,9 @@ class PanelView(
         setBackgroundColor(Color.argb(190, 20, 20, 20))
         setPadding(8, 8, 8, 8)
         val handle = TextView(context).apply {
-            text = "≡ ChessHint (arrastra)"; setTextColor(Color.LTGRAY); textSize = 11f; gravity = Gravity.CENTER
+            text = "≡ ChessHint (arrastra aquí)"; setTextColor(Color.WHITE); textSize = 15f; gravity = Gravity.CENTER
+            setBackgroundColor(Color.argb(255, 60, 60, 60))
+            setPadding(0, 28, 0, 28)
         }
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
         handle.setOnTouchListener { _, e ->

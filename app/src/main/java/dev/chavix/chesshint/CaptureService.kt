@@ -172,11 +172,18 @@ class CaptureService : Service(), PanelView.Callbacks {
         arrow = a
 
         val pp = overlayParams(true, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
-        pp.x = 0; pp.y = 0
+        // Start below the status bar: with FLAG_LAYOUT_NO_LIMITS a panel at y=0 sits under it and the system
+        // swallows the touches (notification shade), so the handle could not be dragged.
+        pp.x = 0; pp.y = statusBarHeight() + 8
         val p = PanelView(this, pp, wm, this)
         wm.addView(p, pp)
         panel = p; panelParams = pp
         refreshButtons()
+    }
+
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else 100
     }
 
     // ---------------------------------------------------------------- prefs
