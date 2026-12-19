@@ -131,7 +131,10 @@ class CalibrationView(context: Context, private val onDone: (BoardRect?) -> Unit
     }
 }
 
-/** Small draggable control panel. Must be placed OFF the board: it is part of what the screen capture sees. */
+/**
+ * Draggable control panel with large buttons. Drag the grey handle (vertical only); tap it to collapse/expand.
+ * It is part of what the screen capture sees: if it overlaps the board, the service hides it during each capture.
+ */
 class PanelView(
     context: Context,
     private val params: WindowManager.LayoutParams,
@@ -148,50 +151,76 @@ class PanelView(
         fun onQuit()
     }
 
-    private val status = TextView(context).apply { setTextColor(Color.WHITE); textSize = 11f; maxWidth = 900 }
-    val bottomButton = smallButton(context, "Abajo: Blancas") { callbacks.onToggleBottom() }
-    val turnButton = smallButton(context, "Turno: Blancas") { callbacks.onToggleTurn() }
-    val pauseButton = smallButton(context, "Pausa") { callbacks.onTogglePause() }
+    private val status = TextView(context).apply {
+        setTextColor(Color.WHITE); textSize = 14f; setPadding(12, 8, 12, 8)
+    }
+    val bottomButton = bigButton(context, "Abajo: Blancas") { callbacks.onToggleBottom() }
+    val turnButton = bigButton(context, "Turno: Blancas") { callbacks.onToggleTurn() }
+    val pauseButton = bigButton(context, "Pausa") { callbacks.onTogglePause() }
+    private val body = LinearLayout(context).apply { orientation = VERTICAL }
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Color.argb(190, 20, 20, 20))
+        setBackgroundColor(Color.argb(210, 20, 20, 20))
         setPadding(8, 8, 8, 8)
+
         val handle = TextView(context).apply {
-            text = "≡ ChessHint (arrastra aquí)"; setTextColor(Color.WHITE); textSize = 15f; gravity = Gravity.CENTER
+            text = "≡ ChessHint · arrastra · toca para plegar"
+            setTextColor(Color.WHITE); textSize = 16f; gravity = Gravity.CENTER
             setBackgroundColor(Color.argb(255, 60, 60, 60))
-            setPadding(0, 28, 0, 28)
+            setPadding(0, 32, 0, 32)
         }
-        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
+        var downY = 0f
+        var startY = 0
+        var moved = false
         handle.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = params.x; startY = params.y }
+                MotionEvent.ACTION_DOWN -> { downY = e.rawY; startY = params.y; moved = false }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (e.rawX - downX).toInt()
-                    params.y = startY + (e.rawY - downY).toInt()
-                    wm.updateViewLayout(this, params)
+                    val dy = e.rawY - downY
+                    if (kotlin.math.abs(dy) > 12f) moved = true
+                    if (moved) {
+                        params.y = max(0, startY + dy.toInt())
+                        wm.updateViewLayout(this, params)
+                    }
                 }
+                MotionEvent.ACTION_UP -> if (!moved) toggleCollapsed()
             }
             true
         }
         addView(handle)
-        // Compact horizontal strip so the panel can live above the board without covering it.
-        val row = LinearLayout(context).apply { orientation = HORIZONTAL }
-        row.addView(smallButton(context, "Tablero") { callbacks.onCalibrate() })
-        row.addView(smallButton(context, "Aprender") { callbacks.onLearn() })
-        row.addView(bottomButton)
-        row.addView(turnButton)
-        row.addView(pauseButton)
-        row.addView(smallButton(context, "Salir") { callbacks.onQuit() })
-        addView(row)
-        addView(status)
+
+        val row1 = row()
+        row1.addView(bigButton(context, "Tablero") { callbacks.onCalibrate() }, cell())
+        row1.addView(bigButton(context, "Aprender") { callbacks.onLearn() }, cell())
+        row1.addView(bigButton(context, "Salir") { callbacks.onQuit() }, cell())
+        val row2 = row()
+        row2.addView(bottomButton, cell())
+        row2.addView(turnButton, cell())
+        row2.addView(pauseButton, cell())
+
+        body.addView(row1)
+        body.addView(row2)
+        body.addView(status)
+        addView(body)
     }
 
     fun setStatus(text: String) { status.text = text }
 
-    private fun smallButton(context: Context, label: String, onClick: () -> Unit) = Button(context).apply {
-        text = label; textSize = 11f; setAllCaps(false); minHeight = 0; minimumHeight = 0
-        setPadding(12, 4, 12, 4)
+    private fun toggleCollapsed() {
+        body.visibility = if (body.visibility == VISIBLE) GONE else VISIBLE
+    }
+
+    private fun row() = LinearLayout(context).apply { orientation = HORIZONTAL }
+
+    private fun cell() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+        setMargins(4, 6, 4, 6)
+    }
+
+    private fun bigButton(context: Context, label: String, onClick: () -> Unit) = Button(context).apply {
+        text = label; textSize = 16f; setAllCaps(false)
+        minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+        setPadding(8, 28, 8, 28)
         setOnClickListener { onClick() }
     }
 }

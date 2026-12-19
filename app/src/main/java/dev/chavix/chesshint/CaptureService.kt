@@ -174,7 +174,8 @@ class CaptureService : Service(), PanelView.Callbacks {
         val pp = overlayParams(true, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
         // Start below the status bar: with FLAG_LAYOUT_NO_LIMITS a panel at y=0 sits under it and the system
         // swallows the touches (notification shade), so the handle could not be dragged.
-        pp.x = 0; pp.y = statusBarHeight() + 8
+        pp.width = screenW - 32
+        pp.x = 16; pp.y = statusBarHeight() + 8
         val p = PanelView(this, pp, wm, this)
         wm.addView(p, pp)
         panel = p; panelParams = pp
@@ -305,7 +306,6 @@ class CaptureService : Service(), PanelView.Callbacks {
         if (r.left < 0 || r.top < 0 || r.left + r.side > screenW || r.top + r.side > screenH) {
             status("El recuadro del tablero queda fuera de la pantalla: vuelve a marcarlo."); return
         }
-        if (panelOverlaps(r)) { status("El panel tapa el tablero: arrástralo fuera."); return }
 
         val px = capturePixels(r) ?: return
 
@@ -358,17 +358,25 @@ class CaptureService : Service(), PanelView.Callbacks {
     /** Captures the board region. Hides the arrow first because the capture would otherwise include it. */
     private fun capturePixels(r: BoardRect): IntArray? {
         val rd = reader ?: return null
-        val hide = arrowShown
+        // The panel is only hidden when it actually covers the board; otherwise it stays visible (no flicker).
+        val hidePanel = panelOverlaps(r)
+        val hide = arrowShown || hidePanel
         if (hide) {
             while (true) { val stale = rd.acquireLatestImage() ?: break; stale.close() }
-            main.post { arrow?.visibility = View.INVISIBLE }
+            main.post {
+                arrow?.visibility = View.INVISIBLE
+                if (hidePanel) panel?.visibility = View.INVISIBLE
+            }
             SystemClock.sleep(HIDE_WAIT_MS)
         }
         var grabbed: Bitmap? = null
         try {
             grabbed = grabFrame(rd, requireFresh = hide)
         } finally {
-            if (hide) main.post { arrow?.visibility = View.VISIBLE }
+            if (hide) main.post {
+                arrow?.visibility = View.VISIBLE
+                panel?.visibility = View.VISIBLE
+            }
         }
         val bmp = grabbed ?: return null
 

@@ -26,7 +26,7 @@ Con Android Studio: abre la carpeta, deja el `.so` en la ruta de arriba y ejecut
 4. Pon "Abajo: Blancas/Negras" según tu color. Pulsa "Aprender" (lee las piezas de la posición inicial).
 5. Juega. Cuando sea tu turno aparece la flecha. "Turno" corrige el turno si se desincroniza.
 
-Mueve el panel (arrastra "≡") fuera del tablero: la captura lo ve y el programa se niega a leer si lo tapa.
+Mueve el panel (arrastra el asa gris, solo en vertical; tócala para plegarlo). Si tapa el tablero, la app lo oculta un instante en cada captura (puede parpadear): mejor déjalo fuera.
 Si cambias de tema de piezas o tablero, repite "Aprender".
 
 ## Limitaciones conocidas
