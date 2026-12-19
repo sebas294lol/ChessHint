@@ -22,9 +22,10 @@ Con Android Studio: abre la carpeta, deja el `.so` en la ruta de arriba y ejecut
 
 1. Abre ChessHint -> "Permiso de superposición" -> concédelo -> "Iniciar" -> acepta la captura.
 2. Abre Chess.com en una partida NUEVA (posición inicial en pantalla), en vertical.
-3. En el panel flotante: "Tablero" y arrastra desde la esquina superior izquierda a la inferior derecha del tablero.
+3. En el panel flotante pulsa "Auto": busca el tablero en la pantalla y lo enmarca en verde unos segundos.
+   Si no lo encuentra o el marco no coincide, usa "Tablero" y arrastra de la esquina superior izquierda a la inferior derecha.
 4. Pon "Abajo: Blancas/Negras" según tu color. Pulsa "Aprender" (lee las piezas de la posición inicial).
-5. Juega. Cuando sea tu turno aparece la flecha. "Turno" corrige el turno si se desincroniza.
+5. Juega. Cuando sea tu turno aparece la flecha. El turno se deduce de quién movió; "Turno" lo corrige si se desincroniza.
 
 Mueve el panel (arrastra el asa gris, solo en vertical; tócala para plegarlo). Si tapa el tablero, la app lo oculta un instante en cada captura (puede parpadear): mejor déjalo fuera.
 Si cambias de tema de piezas o tablero, repite "Aprender".
@@ -32,7 +33,9 @@ Si cambias de tema de piezas o tablero, repite "Aprender".
 ## Limitaciones conocidas
 
 - Turno por conteo de cambios; enroque y captura al paso se estiman (FEN aproximado, en passant siempre "-").
-- Solo vertical, una resolución fija: si rotas la pantalla vuelve a marcar el tablero.
+- Solo vertical, una resolución fija: si rotas la pantalla vuelve a pulsar Auto o Tablero.
+- Auto asume un tablero que ocupa al menos el 80% del ancho de la pantalla; solo probado con imágenes sintéticas.
+- El APK de debug se firma con la clave fija app/debug.keystore (pública a propósito): desde la v4 se puede actualizar encima sin desinstalar. Pasar de una versión anterior a la v4 sí exige desinstalar una vez.
 - Shizuku/root no se usan; no hacen falta para este enfoque.
 
 ## Qué hay que verificar (nada de esto se ha podido ejecutar)

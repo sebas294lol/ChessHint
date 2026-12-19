@@ -43,7 +43,7 @@ class MainActivity : Activity() {
             appendLine("Superposición: " + if (Settings.canDrawOverlays(this@MainActivity)) "concedida" else "FALTA")
             appendLine("Motor: " + if (engine.exists()) "libstockfish.so presente" else "FALTA libstockfish.so (ver README)")
             appendLine()
-            appendLine("Uso: abre Chess.com con la posición inicial, pulsa Tablero y arrastra sobre el tablero, luego Aprender.")
+            appendLine("Uso: abre Chess.com con la posición inicial, pulsa Auto (o Tablero para marcarlo a mano), pon Abajo según tu color y pulsa Aprender.")
         }
     }
 

@@ -42,6 +42,18 @@ class ArrowView(context: Context) : View(context) {
 
     val hasArrow: Boolean get() = move != null
 
+    private var outline: BoardRect? = null
+    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.GREEN; style = Paint.Style.STROKE; strokeWidth = 6f
+    }
+
+    /** Draws a green frame around the detected board for a couple of seconds so the user can check it. */
+    fun showOutline(r: BoardRect) {
+        outline = r
+        invalidate()
+        postDelayed({ outline = null; invalidate() }, 3000)
+    }
+
     fun show(r: BoardRect, m: Move, whiteBottom: Boolean) {
         rect = r; move = m; whiteAtBottom = whiteBottom
         invalidate()
@@ -59,11 +71,16 @@ class ArrowView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val r = rect ?: return
-        val m = move ?: return
         getLocationOnScreen(loc)
         val ox = loc[0].toFloat()
         val oy = loc[1].toFloat()
+        outline?.let { o ->
+            canvas.drawRect(
+                o.left - ox, o.top - oy, (o.left + o.side) - ox, (o.top + o.side) - oy, outlinePaint
+            )
+        }
+        val r = rect ?: return
+        val m = move ?: return
         val cell = r.side / 8f
         val (sx, sy) = center(r, m.from)
         val (ex, ey) = center(r, m.to)
@@ -143,6 +160,7 @@ class PanelView(
 ) : LinearLayout(context) {
 
     interface Callbacks {
+        fun onAutoDetect()
         fun onCalibrate()
         fun onLearn()
         fun onToggleBottom()
@@ -191,16 +209,20 @@ class PanelView(
         addView(handle)
 
         val row1 = row()
+        row1.addView(bigButton(context, "Auto") { callbacks.onAutoDetect() }, cell())
         row1.addView(bigButton(context, "Tablero") { callbacks.onCalibrate() }, cell())
         row1.addView(bigButton(context, "Aprender") { callbacks.onLearn() }, cell())
-        row1.addView(bigButton(context, "Salir") { callbacks.onQuit() }, cell())
         val row2 = row()
         row2.addView(bottomButton, cell())
         row2.addView(turnButton, cell())
         row2.addView(pauseButton, cell())
 
+        val row3 = row()
+        row3.addView(bigButton(context, "Salir") { callbacks.onQuit() }, cell())
+
         body.addView(row1)
         body.addView(row2)
+        body.addView(row3)
         body.addView(status)
         addView(body)
     }

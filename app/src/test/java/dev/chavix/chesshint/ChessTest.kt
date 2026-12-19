@@ -38,4 +38,15 @@ class ChessTest {
         assertEquals(Move(12, 28), Chess.parseMove("e2e4"))
         assertNull(Chess.parseMove("(none)"))
     }
+
+    @Test fun inferMoverFromArrivals() {
+        val a = startBoard()
+        val b = a.copyOf(); b[12] = ' '; b[28] = 'P' // e2e4
+        assertEquals(true, Chess.inferMover(a, b))
+        val c = b.copyOf(); c[52] = ' '; c[36] = 'p' // e7e5
+        assertEquals(false, Chess.inferMover(b, c))
+        val both = c.copyOf(); both[11] = ' '; both[27] = 'P'
+        both[51] = ' '; both[35] = 'p'
+        assertNull(Chess.inferMover(b, both)) // two moves between frames: ambiguous
+    }
 }

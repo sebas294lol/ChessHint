@@ -61,6 +61,7 @@ class CaptureService : Service(), PanelView.Callbacks {
     @Volatile private var running = false
     @Volatile private var calibrating = false
     @Volatile private var learnRequested = false
+    @Volatile private var detectRequested = false
     @Volatile private var arrowShown = false
 
     private var frameBmp: Bitmap? = null
@@ -68,6 +69,10 @@ class CaptureService : Service(), PanelView.Callbacks {
     private var pendingKey: String? = null
     private var pendingCount = 0
     private var stableKey: String? = null
+    private var stableBoard: CharArray? = null
+
+    /** Forget the position history; the next stable reading is taken as-is without flipping the turn. */
+    private fun resetTracking() { stableKey = null; stableBoard = null; pendingKey = null }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -102,7 +107,7 @@ class CaptureService : Service(), PanelView.Callbacks {
     }
 
     private fun nextStepHint(): String = when {
-        rect == null -> "Pulsa Tablero y marca el tablero."
+        rect == null -> "Pulsa Auto (o Tablero para marcarlo a mano)."
         !recognizer.isReady -> "Pulsa Aprender con la posición inicial en pantalla."
         else -> "Listo."
     }
@@ -228,6 +233,11 @@ class CaptureService : Service(), PanelView.Callbacks {
 
     // ---------------------------------------------------------------- panel callbacks (main thread)
 
+    override fun onAutoDetect() {
+        detectRequested = true
+        status("Buscando el tablero en la pantalla…")
+    }
+
     override fun onCalibrate() {
         if (calibrating) return
         calibrating = true
@@ -239,7 +249,7 @@ class CaptureService : Service(), PanelView.Callbacks {
             if (r != null) {
                 rect = r
                 saveRect(r)
-                stableKey = null; pendingKey = null
+                resetTracking()
                 status("Tablero: x=${r.left} y=${r.top} lado=${r.side}. " + nextStepHint())
             } else {
                 status("Marcado cancelado o demasiado pequeño.")
@@ -257,13 +267,13 @@ class CaptureService : Service(), PanelView.Callbacks {
     override fun onToggleBottom() {
         whiteAtBottom = !whiteAtBottom
         saveBottom()
-        stableKey = null; pendingKey = null
+        resetTracking()
         clearArrow(); refreshButtons()
     }
 
     override fun onToggleTurn() {
         sideWhite = !sideWhite
-        stableKey = null; pendingKey = null
+        resetTracking()
         clearArrow(); refreshButtons()
     }
 
@@ -300,6 +310,7 @@ class CaptureService : Service(), PanelView.Callbacks {
 
     private fun doTick() {
         if (paused || calibrating) return
+        if (detectRequested) { detectRequested = false; detectBoard(); return }
         val r = rect
         if (r == null) { status(nextStepHint()); return }
         if (!learnRequested && !recognizer.isReady) { status(nextStepHint()); return }
@@ -314,7 +325,7 @@ class CaptureService : Service(), PanelView.Callbacks {
             val err = recognizer.learn(px, r.side, whiteAtBottom)
             if (err == null) {
                 recognizer.save(templateFile)
-                sideWhite = true; stableKey = null; pendingKey = null
+                sideWhite = true; resetTracking()
                 refreshButtons()
                 status("Piezas aprendidas. Se asume que juegan blancas (botón Turno para corregir).")
             } else {
@@ -333,8 +344,14 @@ class CaptureService : Service(), PanelView.Callbacks {
         pendingCount++
         if (pendingCount < 2 || key == stableKey) return
 
-        if (stableKey != null) sideWhite = !sideWhite // any stable change is one move
+        val prev = stableBoard
+        if (prev != null) {
+            // Prefer who actually moved (pieces that arrived); fall back to "each change flips the turn".
+            val mover = Chess.inferMover(prev, board)
+            sideWhite = if (mover != null) !mover else !sideWhite
+        }
         stableKey = key
+        stableBoard = board.copyOf()
         refreshButtons()
         clearArrow()
 
@@ -354,6 +371,38 @@ class CaptureService : Service(), PanelView.Callbacks {
     }
 
     private fun squareName(i: Int): String = "${'a' + i % 8}${'1' + i / 8}"
+
+    /** Grabs the whole screen (arrow and panel hidden) and looks for the checkerboard. */
+    private fun detectBoard() {
+        val rd = reader ?: return
+        while (true) { val stale = rd.acquireLatestImage() ?: break; stale.close() }
+        main.post { arrow?.visibility = View.INVISIBLE; panel?.visibility = View.INVISIBLE }
+        SystemClock.sleep(HIDE_WAIT_MS)
+        var grabbed: Bitmap? = null
+        try {
+            grabbed = grabFrame(rd, requireFresh = true)
+        } finally {
+            main.post { arrow?.visibility = View.VISIBLE; panel?.visibility = View.VISIBLE }
+        }
+        val bmp = grabbed
+        if (bmp == null) { status("No pude capturar la pantalla. Prueba otra vez."); return }
+
+        val h = bmp.height
+        val stride = bmp.width
+        val full = IntArray(stride * h)
+        bmp.getPixels(full, 0, stride, 0, 0, stride, h)
+        val found = BoardFinder.find(full, stride, minOf(screenW, stride), h)
+        if (found == null) {
+            status("No encontré el tablero. Usa Tablero y márcalo a mano.")
+            return
+        }
+        rect = found
+        saveRect(found)
+        resetTracking()
+        clearArrow()
+        main.post { arrow?.showOutline(found) }
+        status("Tablero: x=${found.left} y=${found.top} lado=${found.side} (marco verde). " + nextStepHint())
+    }
 
     /** Captures the board region. Hides the arrow first because the capture would otherwise include it. */
     private fun capturePixels(r: BoardRect): IntArray? {

@@ -11,9 +11,20 @@ android {
         applicationId = "dev.chavix.chesshint"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 4
+        versionName = "0.4"
         ndk { abiFilters += "arm64-v8a" }
+    }
+
+    // Fixed debug key (committed on purpose, personal app): every CI build is signed alike, so updates install over
+    // the previous version instead of needing an uninstall.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     compileOptions {

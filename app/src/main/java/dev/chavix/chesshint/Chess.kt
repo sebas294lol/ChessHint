@@ -84,6 +84,27 @@ object Chess {
         return "$sb ${if (whiteToMove) 'w' else 'b'} $castling - 0 1"
     }
 
+    /**
+     * Which side just moved, judged from the pieces that appeared on changed squares (a mover always lands a piece
+     * of its own color: plain move, capture, castling, promotion, en passant). Returns true for White, false for
+     * Black, null when unclear (nothing arrived, or both colors arrived because two moves fit between frames).
+     */
+    fun inferMover(prev: CharArray, curr: CharArray): Boolean? {
+        var white = false
+        var black = false
+        for (i in 0 until 64) {
+            val c = curr[i]
+            if (c != ' ' && c != prev[i]) {
+                if (c.isUpperCase()) white = true else black = true
+            }
+        }
+        return when {
+            white && !black -> true
+            black && !white -> false
+            else -> null
+        }
+    }
+
     /** Parses "e2e4" / "e7e8q". Returns null for "(none)" or malformed input. */
     fun parseMove(uci: String): Move? {
         if (uci.length < 4) return null
