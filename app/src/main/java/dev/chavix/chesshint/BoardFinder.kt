@@ -10,8 +10,8 @@ import kotlin.math.sqrt
  *
  * For every square it samples near the four corners (where pieces rarely reach), takes the median, and scores how
  * far apart the two square parities are while each parity stays uniform. Coarse search with loose corner insets,
- * then a strict-inset refinement whose result is the centre of the best-scoring plateau (sub-4px alignment on
- * synthetic boards). Meant for phone portrait layouts where the board spans at least 80% of the screen width.
+ * then two refinements with stricter insets whose steps follow the cell size; the result is the centre of the
+ * best-scoring plateau (checked on synthetic boards from 360 to 1080 px wide). Meant for phone portrait layouts where the board spans at least 80% of the screen width.
  * The algorithm was only checked on synthetic images, never on a real Chess.com screen.
  */
 object BoardFinder {
@@ -81,19 +81,24 @@ object BoardFinder {
         }
         val coarse = best ?: return null
 
-        // Refinement 1: strict inset, step 4 over +-24.
+        // Refinement 1 (inset 6%): the plateau of a stricter inset is only a few pixels wide, so the step follows
+        // the cell size; searching around the coarse hit picks a candidate inside the true plateau.
+        val cell0 = coarse.side / 8f
+        val r2 = Math.ceil((0.12f * cell0).toDouble()).toInt() + 8
+        val step2 = max(1, (0.06f * cell0 * 0.9f).toInt())
         var cur = coarse
-        var curScore = score(px, stride, w, h, cur.left, cur.top, cur.side, 0.03f)
-        for (ds in -24..24 step 4) for (dl in -24..24 step 4) for (dt in -24..24 step 4) {
-            val s = score(px, stride, w, h, coarse.left + dl, coarse.top + dt, coarse.side + ds, 0.03f)
+        var curScore = -Float.MAX_VALUE
+        for (ds in -r2..r2 step step2) for (dl in -r2..r2 step step2) for (dt in -r2..r2 step step2) {
+            val s = score(px, stride, w, h, coarse.left + dl, coarse.top + dt, coarse.side + ds, 0.06f)
             if (s > curScore) { curScore = s; cur = BoardRect(coarse.left + dl, coarse.top + dt, coarse.side + ds) }
         }
 
-        // Refinement 2: step 1 over +-10, then the centre of the plateau (candidates within 1.0 of the max).
+        // Refinement 2 (inset 3%, step 1): centre of the plateau of candidates within 1.0 of the max.
+        val r3 = Math.ceil((0.06f * cell0).toDouble()).toInt() + 4
         val cands = ArrayList<IntArray>()
         val scores = ArrayList<Float>()
         var maxScore = -Float.MAX_VALUE
-        for (ds in -10..10) for (dl in -10..10) for (dt in -10..10) {
+        for (ds in -r3..r3) for (dl in -r3..r3) for (dt in -r3..r3) {
             val l = cur.left + dl; val t = cur.top + dt; val sd = cur.side + ds
             val s = score(px, stride, w, h, l, t, sd, 0.03f)
             cands.add(intArrayOf(l, t, sd)); scores.add(s)

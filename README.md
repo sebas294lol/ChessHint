@@ -4,7 +4,9 @@ App de Android que lee el tablero de la pantalla y dibuja una flecha con la mejo
 No toca la app de Chess.com ni su red: solo captura pantalla (MediaProjection), reconoce piezas por plantillas
 aprendidas de tu propio tema de piezas, y pinta un overlay.
 
-NO COMPILADO NI PROBADO. Ver "Qué hay que verificar".
+v0.6 (by chavixq). Estado real: el código Kotlin se compiló con el compilador oficial contra Android 34 y las pruebas
+unitarias de la lógica pasan en JVM; NO se ha probado Gradle/AGP, el icono, el panel en pantalla ni nada en un móvil.
+Ver "Qué hay que verificar".
 
 ## Compilar desde el móvil (GitHub Actions)
 
@@ -22,21 +24,40 @@ Con Android Studio: abre la carpeta, deja el `.so` en la ruta de arriba y ejecut
 
 1. Abre ChessHint -> "Permiso de superposición" -> concédelo -> "Iniciar" -> acepta la captura.
 2. Abre Chess.com en una partida NUEVA (posición inicial en pantalla), en vertical.
-3. En el panel flotante pulsa "Auto": busca el tablero en la pantalla y lo enmarca en verde unos segundos.
-   Si no lo encuentra o el marco no coincide, usa "Tablero" y arrastra de la esquina superior izquierda a la inferior derecha.
-4. Pon "Abajo: Blancas/Negras" según tu color. Pulsa "Aprender" (lee las piezas de la posición inicial).
-5. Juega. Cuando sea tu turno aparece la flecha. El turno se deduce de quién movió; "Turno" lo corrige si se desincroniza.
+3. En la pestaña 🎮 del panel: "Auto" busca el tablero (marco verde unos segundos; se dibuja por fuera del tablero y se oculta al capturar).
+   Si no lo encuentra, usa "Tablero" y arrastra de la esquina superior izquierda a la inferior derecha.
+4. Pulsa "Aprender": lee las piezas de la posición inicial y detecta tu color mirando la imagen (si no puede, usa "Abajo").
+5. Juega. Cuando sea tu turno aparece la flecha rosa (círculo cian en la casilla de origen). El turno se deduce de quién movió; "Turno" lo corrige.
 
-Mueve el panel (arrastra el asa gris, solo en vertical; tócala para plegarlo). Si tapa el tablero, la app lo oculta un instante en cada captura (puede parpadear): mejor déjalo fuera.
+El panel nace abajo; arrastra el título (solo vertical) o tócalo para plegarlo. Si tapa el tablero, la app lo oculta un instante en cada captura.
 Si cambias de tema de piezas o tablero, repite "Aprender".
+
+## Modos (pestaña ⚙️): solo uno activo a la vez
+
+- 🎯 Normal: mejor jugada de Stockfish.
+- 📊 ELO: Stockfish con `UCI_LimitStrength`/`UCI_Elo` (1320–3190, escala de Stockfish, NO la de Chess.com). Presets y ±50.
+- 🎭 Estrategia: Ataque, Posicional, Cambios, Gambito (libro: Rey, Danés, Evans, Escocés, Smith-Morra, Dama, Blackmar-Diemer; Budapest, Albin, Englund, Letón; luego sacrificios razonables) y Ahogado (si vas peor busca un rey ahogado inmediato; si vas ganando evita ahogar sin querer).
+- 👤 Jugadores: Magnus, Fischer, Hikaru, Tal, Capablanca, Karpov, Kasparov. Es una caricatura: Stockfish propone varias jugadas casi igual de buenas y unas reglas hechas a mano (capturas, jaques, sacrificios, cambios, desarrollo…) eligen la que encaja con el estilo. No está aprendido de sus partidas.
+- ⏱ Análisis: 0.6 / 1.2 / 2.5 s por jugada (más tiempo = más precisa).
+
+## Foto de diagnóstico
+
+Botón "📸 Foto": guarda `chesshint-foto.png` (recorte del tablero) y `chesshint-foto.txt` (lo que entendió la app) en
+`Android/data/dev.chavix.chesshint/files/` (se abre con MT Manager + Shizuku). Útil si la lectura da error.
+
+## Marca
+
+Colores y textos en `Brand.kt`; el icono son los vectores de `res/drawable/ic_launcher_*.xml` (caballo original, no es ningún logo de terceros).
 
 ## Limitaciones conocidas
 
+- Si la lectura sale imposible (por ejemplo falta un rey) se repara con las distancias a las plantillas; si aun así es inválida, el panel muestra el motivo y las piezas leídas, y tras unos 2 s se vuelve a buscar el tablero.
 - Turno por conteo de cambios; enroque y captura al paso se estiman (FEN aproximado, en passant siempre "-").
 - Solo vertical, una resolución fija: si rotas la pantalla vuelve a pulsar Auto o Tablero.
 - Auto asume un tablero que ocupa al menos el 80% del ancho de la pantalla; solo probado con imágenes sintéticas.
 - El APK de debug se firma con la clave fija app/debug.keystore (pública a propósito): desde la v4 se puede actualizar encima sin desinstalar. Pasar de una versión anterior a la v4 sí exige desinstalar una vez.
 - Shizuku/root no se usan; no hacen falta para este enfoque.
+- El gambito y el ahogado dependen de que el rival se ponga en esas líneas; el modo ahogado solo ve ahogados a una jugada.
 
 ## Qué hay que verificar (nada de esto se ha podido ejecutar)
 

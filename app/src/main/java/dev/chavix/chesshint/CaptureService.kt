@@ -27,6 +27,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service: screen capture (MediaProjection) -> board reading -> Stockfish -> arrow overlay.
@@ -49,6 +50,7 @@ class CaptureService : Service(), PanelView.Callbacks {
 
     private val recognizer = Recognizer()
     private lateinit var engine: UciEngine
+    private lateinit var advisor: Advisor
     private lateinit var templateFile: File
 
     private var screenW = 0
@@ -62,6 +64,19 @@ class CaptureService : Service(), PanelView.Callbacks {
     @Volatile private var calibrating = false
     @Volatile private var learnRequested = false
     @Volatile private var detectRequested = false
+    @Volatile private var snapshotRequested = false
+    @Volatile private var config = Config()
+    /** Bumped whenever the answer on screen is outdated (settings, orientation, turn or board changed). */
+    private val epoch = AtomicInteger()
+    @Volatile private var resetRequested = false
+    private var invalidStreak = 0
+    private var lastAutoAttempt = 0L
+    private var adviceKey: String? = null
+    private var adviceRetryAt = 0L
+    private var nextCaptureAt = 0L
+    /** Castling rights still possible; a right never comes back once the king or rook has left its square. */
+    private var castling = "KQkq"
+    @Volatile private var manualRect = false
     @Volatile private var arrowShown = false
 
     private var frameBmp: Bitmap? = null
@@ -71,8 +86,22 @@ class CaptureService : Service(), PanelView.Callbacks {
     private var stableKey: String? = null
     private var stableBoard: CharArray? = null
 
-    /** Forget the position history; the next stable reading is taken as-is without flipping the turn. */
-    private fun resetTracking() { stableKey = null; stableBoard = null; pendingKey = null }
+    /**
+     * Forget the position history; the next stable reading is taken as-is without flipping the turn. Safe from any
+     * thread: the worker applies it at the start of its next tick, and an answer being computed is dropped.
+     */
+    private fun resetTracking() {
+        resetRequested = true
+        epoch.incrementAndGet()
+        clearArrow()
+    }
+
+    private fun applyPendingReset() {
+        if (!resetRequested) return
+        resetRequested = false
+        stableKey = null; stableBoard = null; pendingKey = null; pendingCount = 0; adviceKey = null
+        invalidStreak = 0
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,6 +119,7 @@ class CaptureService : Service(), PanelView.Callbacks {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         templateFile = File(filesDir, "templates.bin")
         engine = UciEngine(File(applicationInfo.nativeLibraryDir, "libstockfish.so"))
+        advisor = Advisor(engine)
         workerThread = HandlerThread("chesshint-loop").also { it.start() }
         worker = Handler(workerThread.looper)
 
@@ -119,7 +149,7 @@ class CaptureService : Service(), PanelView.Callbacks {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "ChessHint", NotificationManager.IMPORTANCE_LOW))
         val n: Notification = Notification.Builder(this, CHANNEL)
             .setContentTitle("ChessHint activo")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setSmallIcon(R.drawable.ic_stat_hint)
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= 29) {
@@ -177,19 +207,27 @@ class CaptureService : Service(), PanelView.Callbacks {
         arrow = a
 
         val pp = overlayParams(true, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
-        // Start below the status bar: with FLAG_LAYOUT_NO_LIMITS a panel at y=0 sits under it and the system
+        // Never above the status bar: with FLAG_LAYOUT_NO_LIMITS a panel at y=0 sits under it and the system
         // swallows the touches (notification shade), so the handle could not be dragged.
         pp.width = screenW - 32
-        pp.x = 16; pp.y = statusBarHeight() + 8
-        val p = PanelView(this, pp, wm, this)
+        pp.x = 16
+        val top = statusBarHeight() + 8
+        val p = PanelView(this, pp, wm, screenH, top, navigationBarHeight(), this)
+        p.setConfig(config, whiteAtBottom)
+        p.setState(whiteAtBottom, sideWhite, paused)
+        p.placeAtBottom() // the board is usually in the upper part of the screen; drag the header to move it
         wm.addView(p, pp)
         panel = p; panelParams = pp
-        refreshButtons()
     }
 
     private fun statusBarHeight(): Int {
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (id > 0) resources.getDimensionPixelSize(id) else 100
+    }
+
+    private fun navigationBarHeight(): Int {
+        val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else 0
     }
 
     // ---------------------------------------------------------------- prefs
@@ -199,7 +237,22 @@ class CaptureService : Service(), PanelView.Callbacks {
         whiteAtBottom = sp.getBoolean("whiteAtBottom", true)
         val side = sp.getInt("side", 0)
         if (side > 0) rect = BoardRect(sp.getInt("left", 0), sp.getInt("top", 0), side)
+        config = Config(
+            mode = try { Mode.valueOf(sp.getString("mode", Mode.NORMAL.name) ?: Mode.NORMAL.name) } catch (_: Exception) { Mode.NORMAL },
+            elo = sp.getInt("elo", 1900).coerceIn(Elo.MIN, Elo.MAX),
+            personaIndex = sp.getInt("personaIndex", 0),
+            strategyIndex = sp.getInt("strategyIndex", 0),
+            gambitId = sp.getString("gambitId", null),
+            analysisMs = sp.getInt("analysisMs", 1200).coerceIn(200, 10_000)
+        )
         recognizer.load(templateFile)
+    }
+
+    private fun saveConfig(c: Config) {
+        getSharedPreferences("chesshint", MODE_PRIVATE).edit()
+            .putString("mode", c.mode.name).putInt("elo", c.elo)
+            .putInt("personaIndex", c.personaIndex).putInt("strategyIndex", c.strategyIndex)
+            .putString("gambitId", c.gambitId).putInt("analysisMs", c.analysisMs).apply()
     }
 
     private fun saveRect(r: BoardRect) {
@@ -220,9 +273,7 @@ class CaptureService : Service(), PanelView.Callbacks {
 
     private fun refreshButtons() {
         main.post {
-            panel?.bottomButton?.text = if (whiteAtBottom) "Abajo: Blancas" else "Abajo: Negras"
-            panel?.turnButton?.text = if (sideWhite) "Turno: Blancas" else "Turno: Negras"
-            panel?.pauseButton?.text = if (paused) "Reanudar" else "Pausa"
+            panel?.setState(whiteAtBottom, sideWhite, paused)
         }
     }
 
@@ -235,7 +286,20 @@ class CaptureService : Service(), PanelView.Callbacks {
 
     override fun onAutoDetect() {
         detectRequested = true
-        status("Buscando el tablero en la pantalla…")
+        status("\uD83D\uDD0E Buscando el tablero en la pantalla\u2026")
+    }
+
+    override fun onSnapshot() {
+        if (rect == null) { status("Primero necesito el tablero: pulsa Auto o Tablero."); return }
+        snapshotRequested = true
+        status("\uD83D\uDCF8 Guardando foto del tablero\u2026")
+    }
+
+    override fun onConfigChanged(config: Config) {
+        this.config = config
+        saveConfig(config)
+        resetTracking()
+        status("Modo: ${config.normalized(whiteAtBottom).describe()}. Recalculando\u2026")
     }
 
     override fun onCalibrate() {
@@ -248,10 +312,12 @@ class CaptureService : Service(), PanelView.Callbacks {
             calibrating = false
             if (r != null) {
                 rect = r
+                manualRect = true
                 saveRect(r)
                 resetTracking()
                 status("Tablero: x=${r.left} y=${r.top} lado=${r.side}. " + nextStepHint())
             } else {
+                resetTracking() // the arrow was cleared when the drag started
                 status("Marcado cancelado o demasiado pequeño.")
             }
         }
@@ -261,25 +327,25 @@ class CaptureService : Service(), PanelView.Callbacks {
 
     override fun onLearn() {
         learnRequested = true
-        status("Aprendiendo piezas de la próxima captura…")
+        status("\uD83E\uDDE0 Aprendiendo piezas de la pr\u00F3xima captura\u2026")
     }
 
     override fun onToggleBottom() {
         whiteAtBottom = !whiteAtBottom
         saveBottom()
         resetTracking()
-        clearArrow(); refreshButtons()
+        refreshButtons()
     }
 
     override fun onToggleTurn() {
         sideWhite = !sideWhite
         resetTracking()
-        clearArrow(); refreshButtons()
+        refreshButtons()
     }
 
     override fun onTogglePause() {
         paused = !paused
-        if (paused) clearArrow()
+        resetTracking() // drops any answer in flight and recomputes the arrow on resume
         refreshButtons()
     }
 
@@ -309,72 +375,174 @@ class CaptureService : Service(), PanelView.Callbacks {
     }
 
     private fun doTick() {
+        val ver = epoch.get() // read before anything else: an answer built from older state is dropped at the end
+        applyPendingReset()
         if (paused || calibrating) return
         if (detectRequested) { detectRequested = false; detectBoard(); return }
         val r = rect
-        if (r == null) { status(nextStepHint()); return }
-        if (!learnRequested && !recognizer.isReady) { status(nextStepHint()); return }
+        if (r == null) {
+            // No board yet: look for it on the whole screen by itself (at most every 10 s), no button needed.
+            val now = SystemClock.uptimeMillis()
+            if (now - lastAutoAttempt > AUTO_RETRY_MS) {
+                lastAutoAttempt = now
+                if (!detectBoard() && learnRequested) {
+                    learnRequested = false
+                    status("No encontr\u00E9 el tablero, as\u00ED que no puedo aprender. Usa Tablero y m\u00E1rcalo a mano.")
+                }
+            } else {
+                status(nextStepHint())
+            }
+            return
+        }
+        if (!learnRequested && !snapshotRequested && !recognizer.isReady) { status(nextStepHint()); return }
         if (r.left < 0 || r.top < 0 || r.left + r.side > screenW || r.top + r.side > screenH) {
             status("El recuadro del tablero queda fuera de la pantalla: vuelve a marcarlo."); return
         }
 
+        // While an arrow is on screen every capture hides it for a moment, so look less often then.
+        val now = SystemClock.uptimeMillis()
+        if (arrowShown && !learnRequested && !snapshotRequested && now < nextCaptureAt) return
         val px = capturePixels(r) ?: return
+        nextCaptureAt = now + ARROW_POLL_MS
+
+        if (snapshotRequested) {
+            snapshotRequested = false
+            saveSnapshot(px, r)
+            return
+        }
 
         if (learnRequested) {
             learnRequested = false
-            val err = recognizer.learn(px, r.side, whiteAtBottom)
-            if (err == null) {
+            val res = recognizer.learn(px, r.side, whiteAtBottom)
+            val error = res.error
+            if (error == null) {
+                if (res.whiteAtBottom != whiteAtBottom) { whiteAtBottom = res.whiteAtBottom; saveBottom() }
                 recognizer.save(templateFile)
-                sideWhite = true; resetTracking()
+                sideWhite = true
+                castling = "KQkq"
+                resetTracking()
                 refreshButtons()
-                status("Piezas aprendidas. Se asume que juegan blancas (botón Turno para corregir).")
+                val who = if (whiteAtBottom) "blancas" else "negras"
+                status(
+                    if (res.autoDetected) "\uD83E\uDDE0 Piezas aprendidas. Detect\u00E9 que juegas con $who (abajo). Se asume turno de blancas (bot\u00F3n Turno para corregir)."
+                    else "\uD83E\uDDE0 Piezas aprendidas, pero no pude deducir tu color por la imagen: us\u00E9 \u00ABAbajo: ${if (whiteAtBottom) "Blancas" else "Negras"}\u00BB. Si es al rev\u00E9s, c\u00E1mbialo y vuelve a Aprender."
+                )
             } else {
-                status(err)
+                status(error)
             }
             return
         }
 
-        val board = recognizer.readBoard(px, r.side, whiteAtBottom)
+        val board = recognizer.readBoard(px, r.side, whiteAtBottom, stableBoard)
         val problem = Chess.validate(board)
-        if (problem != null) { status("Lectura inválida: $problem"); clearArrow(); return }
+        if (problem != null) {
+            invalidStreak++
+            status("\u26A0\uFE0F Lectura inv\u00E1lida ($invalidStreak): $problem | " + Chess.toFen(board, true).substringBefore(' '))
+            clearArrow()
+            // Keeps trying every tick; after ~2 s of bad frames the board may have moved, so look for it again.
+            if (!manualRect && (invalidStreak == 4 || (invalidStreak > 4 && (invalidStreak - 4) % 12 == 0))) detectRequested = true
+            return
+        }
+        if (invalidStreak > 0) {
+            status("\u2705 Lectura recuperada tras $invalidStreak intentos fallidos.")
+            invalidStreak = 0
+        }
 
         // A position must be identical in two consecutive frames before it is trusted (piece animations).
         val key = String(board)
+        if (key != stableKey && arrowShown) clearArrow() // the position moved on: drop the old arrow, poll fast again
         if (key != pendingKey) { pendingKey = key; pendingCount = 1; return }
         pendingCount++
-        if (pendingCount < 2 || key == stableKey) return
+        if (pendingCount < 2) return
 
-        val prev = stableBoard
-        if (prev != null) {
-            // Prefer who actually moved (pieces that arrived); fall back to "each change flips the turn".
-            val mover = Chess.inferMover(prev, board)
-            sideWhite = if (mover != null) !mover else !sideWhite
+        if (key != stableKey) {
+            val prev = stableBoard
+            if (prev != null) {
+                // Prefer who actually moved (pieces that arrived); fall back to "each change flips the turn".
+                sideWhite = Chess.nextTurn(prev, board, sideWhite)
+            }
+            castling = Chess.updateCastling(castling, board)
+            stableKey = key
+            stableBoard = board.copyOf()
+            adviceKey = null
+            refreshButtons()
+            clearArrow()
         }
-        stableKey = key
-        stableBoard = board.copyOf()
-        refreshButtons()
-        clearArrow()
+        if (adviceKey == key) return
 
-        if (sideWhite != whiteAtBottom) { status("Turno del rival."); return }
+        if (sideWhite != whiteAtBottom) {
+            adviceKey = key
+            status("\u23F3 Turno del rival.")
+            return
+        }
+        if (SystemClock.uptimeMillis() < adviceRetryAt) return
 
         val err = engine.start()
-        if (err != null) { status(err); return }
-        status("Calculando…")
-        val fen = Chess.toFen(board, sideWhite)
-        val move = engine.bestMove(fen, MOVETIME_MS)?.let { Chess.parseMove(it) }
-        if (move == null) { status("El motor no devolvió jugada para: $fen"); return }
-        arrowShown = true
+        if (err != null) { adviceRetryAt = SystemClock.uptimeMillis() + RETRY_MS; status(err); return }
+        val cfg = config.normalized(whiteAtBottom)
+        status("\uD83E\uDD14 Pensando\u2026 (${cfg.describe()})")
+        val advice = advisor.advise(board, sideWhite, whiteAtBottom, cfg, castling)
+        if (ver != epoch.get()) return // settings or position changed meanwhile; the next tick recomputes
+
+        val move = advice?.let { Chess.parseMove(it.uci) }
+        if (advice == null || move == null) {
+            val fen = Chess.toFen(board, sideWhite, castling)
+            if (engine.hasLegalMoves(fen) == false) {
+                adviceKey = key
+                status("\uD83C\uDFC1 No hay jugadas legales: la partida termin\u00F3 (o la lectura es incorrecta).")
+            } else {
+                adviceRetryAt = SystemClock.uptimeMillis() + RETRY_MS
+                status("El motor no devolvi\u00F3 jugada para: $fen")
+            }
+            return
+        }
+        val piece = board[move.from]
+        if (piece == ' ' || piece.isUpperCase() != sideWhite) {
+            adviceKey = key
+            status("\u26A0\uFE0F La jugada ${advice.uci} no encaja con el tablero le\u00EDdo (\u00BFlectura equivocada o turno mal puesto?). Prueba Foto y Turno.")
+            return
+        }
+        adviceKey = key
         val showRect = r
         val bottom = whiteAtBottom
-        main.post { arrow?.show(showRect, move, bottom) }
-        status("Mejor jugada: ${squareName(move.from)}${squareName(move.to)}")
+        main.post {
+            if (ver == epoch.get()) {
+                arrowShown = true
+                arrow?.show(showRect, move, bottom)
+            }
+        }
+        status("${Chess.symbol(piece)} ${Chess.squareName(move.from)} \u2192 ${Chess.squareName(move.to)}\n${advice.note}")
     }
 
-    private fun squareName(i: Int): String = "${'a' + i % 8}${'1' + i / 8}"
+    /** Saves a PNG of the board crop and a text file with what the app understood, to help find reading problems. */
+    private fun saveSnapshot(px: IntArray, r: BoardRect) {
+        val dir = getExternalFilesDir(null) ?: filesDir
+        try {
+            val bmp = Bitmap.createBitmap(px, r.side, r.side, Bitmap.Config.ARGB_8888)
+            File(dir, "chesshint-foto.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            val info = StringBuilder()
+            info.appendLine("ChessHint foto")
+            info.appendLine("pantalla: ${screenW}x$screenH")
+            info.appendLine("tablero: x=${r.left} y=${r.top} lado=${r.side}")
+            info.appendLine("blancas abajo: $whiteAtBottom | turno blancas: $sideWhite | pausa: $paused")
+            info.appendLine("modo: ${config.describe()}")
+            if (recognizer.isReady) {
+                val board = recognizer.readBoard(px, r.side, whiteAtBottom, null)
+                info.appendLine("lectura: " + Chess.toFen(board, sideWhite))
+                info.appendLine("validaci\u00F3n: " + (Chess.validate(board) ?: "ok"))
+            } else {
+                info.appendLine("lectura: sin plantillas aprendidas")
+            }
+            File(dir, "chesshint-foto.txt").writeText(info.toString())
+            status("\uD83D\uDCF8 Guardado chesshint-foto.png y .txt en: ${dir.absolutePath}")
+        } catch (e: Exception) {
+            status("No pude guardar la foto: ${e.message}")
+        }
+    }
 
     /** Grabs the whole screen (arrow and panel hidden) and looks for the checkerboard. */
-    private fun detectBoard() {
-        val rd = reader ?: return
+    private fun detectBoard(): Boolean {
+        val rd = reader ?: return false
         while (true) { val stale = rd.acquireLatestImage() ?: break; stale.close() }
         main.post { arrow?.visibility = View.INVISIBLE; panel?.visibility = View.INVISIBLE }
         SystemClock.sleep(HIDE_WAIT_MS)
@@ -385,7 +553,7 @@ class CaptureService : Service(), PanelView.Callbacks {
             main.post { arrow?.visibility = View.VISIBLE; panel?.visibility = View.VISIBLE }
         }
         val bmp = grabbed
-        if (bmp == null) { status("No pude capturar la pantalla. Prueba otra vez."); return }
+        if (bmp == null) { status("No pude capturar la pantalla. Prueba otra vez."); return false }
 
         val h = bmp.height
         val stride = bmp.width
@@ -394,14 +562,15 @@ class CaptureService : Service(), PanelView.Callbacks {
         val found = BoardFinder.find(full, stride, minOf(screenW, stride), h)
         if (found == null) {
             status("No encontré el tablero. Usa Tablero y márcalo a mano.")
-            return
+            return false
         }
         rect = found
+        manualRect = false
         saveRect(found)
         resetTracking()
-        clearArrow()
         main.post { arrow?.showOutline(found) }
         status("Tablero: x=${found.left} y=${found.top} lado=${found.side} (marco verde). " + nextStepHint())
+        return true
     }
 
     /** Captures the board region. Hides the arrow first because the capture would otherwise include it. */
@@ -409,7 +578,7 @@ class CaptureService : Service(), PanelView.Callbacks {
         val rd = reader ?: return null
         // The panel is only hidden when it actually covers the board; otherwise it stays visible (no flicker).
         val hidePanel = panelOverlaps(r)
-        val hide = arrowShown || hidePanel
+        val hide = arrowShown || hidePanel || arrow?.hasOutline == true
         if (hide) {
             while (true) { val stale = rd.acquireLatestImage() ?: break; stale.close() }
             main.post {
@@ -473,7 +642,10 @@ class CaptureService : Service(), PanelView.Callbacks {
         try { display?.release() } catch (_: Exception) {}
         try { reader?.close() } catch (_: Exception) {}
         try { projection?.stop() } catch (_: Exception) {}
-        if (::engine.isInitialized) engine.close()
+        if (::engine.isInitialized) {
+            val e = engine
+            Thread({ e.close() }, "chesshint-close").start() // close() can wait for a running search
+        }
         super.onDestroy()
     }
 
@@ -484,8 +656,10 @@ class CaptureService : Service(), PanelView.Callbacks {
         private const val CHANNEL = "chesshint"
         private const val NOTIF_ID = 1
         private const val TICK_MS = 450L
-        private const val MOVETIME_MS = 900
         private const val HIDE_WAIT_MS = 150L
         private const val FRESH_FRAME_TIMEOUT_MS = 450L
+        private const val AUTO_RETRY_MS = 10_000L
+        private const val RETRY_MS = 2_000L
+        private const val ARROW_POLL_MS = 1_200L
     }
 }

@@ -6,22 +6,20 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-
-/** Square board region in real-screen pixels (same coordinate space as the captured frame). */
-data class BoardRect(val left: Int, val top: Int, val side: Int)
 
 /** Full-screen, untouchable layer that draws the best-move arrow. */
 class ArrowView(context: Context) : View(context) {
@@ -30,28 +28,38 @@ class ArrowView(context: Context) : View(context) {
     private var whiteAtBottom = true
     private val loc = IntArray(2)
 
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(150, 255, 255, 255); style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 255, 140, 0); style = Paint.Style.FILL
+        color = (Brand.PINK and 0x00FFFFFF) or (0xDD shl 24); style = Paint.Style.FILL
     }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 255, 140, 0); style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+        color = (Brand.PINK and 0x00FFFFFF) or (0xDD shl 24); style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
     }
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(220, 255, 140, 0); style = Paint.Style.STROKE
+        color = (Brand.CYAN and 0x00FFFFFF) or (0xEE shl 24); style = Paint.Style.STROKE
     }
 
     val hasArrow: Boolean get() = move != null
 
-    private var outline: BoardRect? = null
+    @Volatile private var outline: BoardRect? = null
     private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.GREEN; style = Paint.Style.STROKE; strokeWidth = 6f
     }
 
-    /** Draws a green frame around the detected board for a couple of seconds so the user can check it. */
+    /** True while the green frame is visible; the service hides this view during captures in that case. */
+    val hasOutline: Boolean get() = outline != null
+
+    /** Draws a green frame just outside the detected board for a couple of seconds so the user can check it. */
+    private val clearOutline = Runnable { outline = null; invalidate() }
+
     fun showOutline(r: BoardRect) {
         outline = r
         invalidate()
-        postDelayed({ outline = null; invalidate() }, 3000)
+        removeCallbacks(clearOutline)
+        postDelayed(clearOutline, 3000)
     }
 
     fun show(r: BoardRect, m: Move, whiteBottom: Boolean) {
@@ -75,8 +83,9 @@ class ArrowView(context: Context) : View(context) {
         val ox = loc[0].toFloat()
         val oy = loc[1].toFloat()
         outline?.let { o ->
+            val g = 8f // outside the board so the frame never covers a board pixel
             canvas.drawRect(
-                o.left - ox, o.top - oy, (o.left + o.side) - ox, (o.top + o.side) - oy, outlinePaint
+                o.left - ox - g, o.top - oy - g, (o.left + o.side) - ox + g, (o.top + o.side) - oy + g, outlinePaint
             )
         }
         val r = rect ?: return
@@ -90,6 +99,7 @@ class ArrowView(context: Context) : View(context) {
         val width = cell * 0.18f
         line.strokeWidth = width
         ring.strokeWidth = width * 0.5f
+        halo.strokeWidth = width + 6f
         canvas.drawCircle(x1, y1, cell * 0.38f, ring)
 
         val len = hypot(x2 - x1, y2 - y1)
@@ -98,13 +108,16 @@ class ArrowView(context: Context) : View(context) {
         val head = cell * 0.42f
         val bx = x2 - cos(ang) * head * 0.8f
         val by = y2 - sin(ang) * head * 0.8f
-        canvas.drawLine(x1, y1, bx, by, line)
 
         val p = Path()
         p.moveTo(x2, y2)
         p.lineTo(x2 - cos(ang - 0.45f) * head, y2 - sin(ang - 0.45f) * head)
         p.lineTo(x2 - cos(ang + 0.45f) * head, y2 - sin(ang + 0.45f) * head)
         p.close()
+
+        canvas.drawLine(x1, y1, bx, by, halo)
+        canvas.drawPath(p, halo)
+        canvas.drawLine(x1, y1, bx, by, line)
         canvas.drawPath(p, fill)
     }
 }
@@ -116,7 +129,7 @@ class CalibrationView(context: Context, private val onDone: (BoardRect?) -> Unit
     private val loc = IntArray(2)
     private val box = Paint().apply { color = Color.GREEN; style = Paint.Style.STROKE; strokeWidth = 4f }
     private val shade = Paint().apply { color = Color.argb(90, 0, 0, 0) }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 44f }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 34f }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
@@ -124,7 +137,7 @@ class CalibrationView(context: Context, private val onDone: (BoardRect?) -> Unit
             MotionEvent.ACTION_MOVE -> { ex = e.rawX; ey = e.rawY }
             MotionEvent.ACTION_UP -> {
                 ex = e.rawX; ey = e.rawY; dragging = false
-                val side = max(kotlin.math.abs(ex - sx), kotlin.math.abs(ey - sy)).toInt()
+                val side = max(abs(ex - sx), abs(ey - sy)).toInt()
                 val left = min(sx, ex).toInt()
                 val top = min(sy, ey).toInt()
                 onDone(if (side >= 64) BoardRect(left, top, side) else null)
@@ -138,9 +151,9 @@ class CalibrationView(context: Context, private val onDone: (BoardRect?) -> Unit
     override fun onDraw(canvas: Canvas) {
         getLocationOnScreen(loc)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shade)
-        canvas.drawText("Arrastra del vértice sup. izquierdo al inf. derecho del tablero", 24f, 120f, text)
+        canvas.drawText("Arrastra de la esquina sup. izquierda a la inf. derecha", 24f, 220f, text)
         if (dragging || (ex != sx || ey != sy)) {
-            val side = max(kotlin.math.abs(ex - sx), kotlin.math.abs(ey - sy))
+            val side = max(abs(ex - sx), abs(ey - sy))
             val l = min(sx, ex) - loc[0]
             val t = min(sy, ey) - loc[1]
             canvas.drawRect(RectF(l, t, l + side, t + side), box)
@@ -149,14 +162,19 @@ class CalibrationView(context: Context, private val onDone: (BoardRect?) -> Unit
 }
 
 /**
- * Draggable control panel with large buttons. Drag the grey handle (vertical only); tap it to collapse/expand.
- * It is part of what the screen capture sees: if it overlaps the board, the service hides it during each capture.
+ * Styled, draggable control panel. Header: drag it (vertical only) or tap the title to collapse; the two small tabs
+ * switch between the "Juego" page (board buttons) and the "Ajustes" page, where exactly one of the four sections
+ * (Normal, ELO, Estrategia, Jugadores) is active at a time. It is part of what the screen capture sees: when it
+ * overlaps the board the service hides it during each capture.
  */
 class PanelView(
     context: Context,
     private val params: WindowManager.LayoutParams,
     private val wm: WindowManager,
-    callbacks: Callbacks
+    private val screenH: Int,
+    private val topInset: Int,
+    private val bottomInset: Int,
+    private val callbacks: Callbacks
 ) : LinearLayout(context) {
 
     interface Callbacks {
@@ -166,39 +184,58 @@ class PanelView(
         fun onToggleBottom()
         fun onToggleTurn()
         fun onTogglePause()
+        fun onSnapshot()
         fun onQuit()
+        fun onConfigChanged(config: Config)
     }
 
-    private val status = TextView(context).apply {
-        setTextColor(Color.WHITE); textSize = 14f; setPadding(12, 8, 12, 8)
-    }
-    val bottomButton = bigButton(context, "Abajo: Blancas") { callbacks.onToggleBottom() }
-    val turnButton = bigButton(context, "Turno: Blancas") { callbacks.onToggleTurn() }
-    val pauseButton = bigButton(context, "Pausa") { callbacks.onTogglePause() }
-    private val body = LinearLayout(context).apply { orientation = VERTICAL }
+    private var config = Config()
+    private var playerWhite = true
+    private var page = PAGE_GAME
+
+    private val statusView = TextView(context)
+    private val body = LinearLayout(context)
+    private val gamePage = LinearLayout(context)
+    private val settingsPage = LinearLayout(context)
+    private val modeRow = Ui.row(context)
+    private val optionsBox = LinearLayout(context)
+    private val analysisHolder = LinearLayout(context)
+    private val tabGame: TextView
+    private val tabSettings: TextView
+
+    private val bottomButton: TextView
+    private val turnButton: TextView
+    private val pauseButton: TextView
 
     init {
+        val ctx = context
         orientation = VERTICAL
-        setBackgroundColor(Color.argb(210, 20, 20, 20))
-        setPadding(8, 8, 8, 8)
+        val pad = Ui.dp(ctx, 8f)
+        setPadding(pad, pad, pad, pad)
+        background = Ui.shape(Brand.PANEL, Ui.dp(ctx, 20f).toFloat(), Brand.CYAN and 0x00FFFFFF or (0x99 shl 24), Ui.dp(ctx, 2f))
 
-        val handle = TextView(context).apply {
-            text = "≡ ChessHint · arrastra · toca para plegar"
-            setTextColor(Color.WHITE); textSize = 16f; gravity = Gravity.CENTER
-            setBackgroundColor(Color.argb(255, 60, 60, 60))
-            setPadding(0, 32, 0, 32)
+        // ---- header: title (drag / collapse) + page tabs
+        val header = Ui.row(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        val title = TextView(ctx).apply {
+            text = "\u265E ${Brand.NAME} \u00B7 ${Brand.AUTHOR}"
+            setTextColor(Brand.TEXT)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = Ui.dp(ctx, 46f)
+            setPadding(Ui.dp(ctx, 8f), 0, Ui.dp(ctx, 4f), 0)
         }
         var downY = 0f
         var startY = 0
         var moved = false
-        handle.setOnTouchListener { _, e ->
+        title.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downY = e.rawY; startY = params.y; moved = false }
                 MotionEvent.ACTION_MOVE -> {
                     val dy = e.rawY - downY
-                    if (kotlin.math.abs(dy) > 12f) moved = true
+                    if (abs(dy) > 12f) moved = true
                     if (moved) {
-                        params.y = max(0, startY + dy.toInt())
+                        params.y = (startY + dy.toInt()).coerceIn(topInset, max(topInset, screenH - bottomInset - height))
                         wm.updateViewLayout(this, params)
                     }
                 }
@@ -206,43 +243,244 @@ class PanelView(
             }
             true
         }
-        addView(handle)
+        header.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        tabGame = Ui.pill(ctx, "\uD83C\uDFAE", true, 18f, 42f) { selectPage(PAGE_GAME) }
+        tabSettings = Ui.pill(ctx, "\u2699\uFE0F", false, 18f, 42f) { selectPage(PAGE_SETTINGS) }
+        val tabLp = { LayoutParams(Ui.dp(ctx, 52f), LayoutParams.WRAP_CONTENT).apply { setMargins(Ui.dp(ctx, 3f), 0, Ui.dp(ctx, 3f), 0) } }
+        header.addView(tabGame, tabLp())
+        header.addView(tabSettings, tabLp())
+        addView(header)
 
-        val row1 = row()
-        row1.addView(bigButton(context, "Auto") { callbacks.onAutoDetect() }, cell())
-        row1.addView(bigButton(context, "Tablero") { callbacks.onCalibrate() }, cell())
-        row1.addView(bigButton(context, "Aprender") { callbacks.onLearn() }, cell())
-        val row2 = row()
-        row2.addView(bottomButton, cell())
-        row2.addView(turnButton, cell())
-        row2.addView(pauseButton, cell())
+        // ---- game page
+        bottomButton = Ui.pill(ctx, "", false) { callbacks.onToggleBottom() }
+        turnButton = Ui.pill(ctx, "", false) { callbacks.onToggleTurn() }
+        pauseButton = Ui.pill(ctx, "", false) { callbacks.onTogglePause() }
+        gamePage.orientation = VERTICAL
+        val g1 = Ui.row(ctx)
+        g1.addView(Ui.pill(ctx, "\uD83D\uDD0E Auto") { callbacks.onAutoDetect() }, Ui.cell(ctx))
+        g1.addView(Ui.pill(ctx, "\uD83E\uDDE0 Aprender") { callbacks.onLearn() }, Ui.cell(ctx))
+        g1.addView(Ui.pill(ctx, "\uD83D\uDCD0 Tablero") { callbacks.onCalibrate() }, Ui.cell(ctx))
+        val g2 = Ui.row(ctx)
+        g2.addView(bottomButton, Ui.cell(ctx))
+        g2.addView(turnButton, Ui.cell(ctx))
+        g2.addView(pauseButton, Ui.cell(ctx))
+        val g3 = Ui.row(ctx)
+        g3.addView(Ui.pill(ctx, "\uD83D\uDCF8 Foto (diagn\u00F3stico)") { callbacks.onSnapshot() }, Ui.cell(ctx, 2f))
+        g3.addView(Ui.pill(ctx, "\uD83D\uDEAA Salir", danger = true) { callbacks.onQuit() }, Ui.cell(ctx, 1f))
+        gamePage.addView(g1); gamePage.addView(g2); gamePage.addView(g3)
 
-        val row3 = row()
-        row3.addView(bigButton(context, "Salir") { callbacks.onQuit() }, cell())
+        // ---- settings page
+        settingsPage.orientation = VERTICAL
+        optionsBox.orientation = VERTICAL
+        analysisHolder.orientation = VERTICAL
+        settingsPage.addView(modeRow)
+        settingsPage.addView(optionsBox)
+        settingsPage.addView(analysisHolder)
 
-        body.addView(row1)
-        body.addView(row2)
-        body.addView(row3)
-        body.addView(status)
+        // ---- status
+        statusView.apply {
+            setTextColor(Brand.TEXT)
+            textSize = 13f
+            maxLines = 6
+            setPadding(Ui.dp(ctx, 10f), Ui.dp(ctx, 8f), Ui.dp(ctx, 10f), Ui.dp(ctx, 8f))
+            background = Ui.shape(Brand.CARD, Ui.dp(ctx, 12f).toFloat())
+            text = "Arrancando\u2026"
+        }
+        val statusLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            setMargins(Ui.dp(ctx, 3f), Ui.dp(ctx, 4f), Ui.dp(ctx, 3f), 0)
+        }
+
+        body.orientation = VERTICAL
+        body.addView(gamePage)
+        body.addView(settingsPage)
+        body.addView(statusView, statusLp)
         addView(body)
+
+        renderSettings()
+        selectPage(PAGE_GAME)
+        refreshLabels(true, true, false)
     }
 
-    fun setStatus(text: String) { status.text = text }
+    // ------------------------------------------------------------------ public API (main thread)
+
+    fun setStatus(text: String) { statusView.text = text }
+
+    /** Text of the three state buttons; also tells the panel which color the player has (for the gambit list). */
+    fun setState(whiteAtBottom: Boolean, sideWhite: Boolean, paused: Boolean) {
+        refreshLabels(whiteAtBottom, sideWhite, paused)
+        if (playerWhite != whiteAtBottom) {
+            playerWhite = whiteAtBottom
+            renderSettings()
+        }
+    }
+
+    fun setConfig(c: Config, whiteAtBottom: Boolean) {
+        config = c
+        playerWhite = whiteAtBottom
+        renderSettings()
+    }
+
+    /** Puts the panel at the bottom of the screen, above the system navigation area. */
+    fun placeAtBottom() {
+        measure(
+            MeasureSpec.makeMeasureSpec(params.width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(screenH, MeasureSpec.AT_MOST)
+        )
+        params.y = max(topInset, screenH - bottomInset - measuredHeight - Ui.dp(context, 8f))
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    private fun refreshLabels(whiteAtBottom: Boolean, sideWhite: Boolean, paused: Boolean) {
+        bottomButton.text = if (whiteAtBottom) "\u2B07\uFE0F Abajo: Blancas" else "\u2B07\uFE0F Abajo: Negras"
+        turnButton.text = if (sideWhite) "\uD83D\uDD01 Turno: Blancas" else "\uD83D\uDD01 Turno: Negras"
+        pauseButton.text = if (paused) "\u25B6\uFE0F Seguir" else "\u23F8 Pausa"
+        Ui.restyle(pauseButton, paused)
+    }
 
     private fun toggleCollapsed() {
         body.visibility = if (body.visibility == VISIBLE) GONE else VISIBLE
     }
 
-    private fun row() = LinearLayout(context).apply { orientation = HORIZONTAL }
-
-    private fun cell() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-        setMargins(4, 6, 4, 6)
+    private fun selectPage(p: Int) {
+        page = p
+        body.visibility = VISIBLE
+        gamePage.visibility = if (p == PAGE_GAME) VISIBLE else GONE
+        settingsPage.visibility = if (p == PAGE_SETTINGS) VISIBLE else GONE
+        Ui.restyle(tabGame, p == PAGE_GAME)
+        Ui.restyle(tabSettings, p == PAGE_SETTINGS)
     }
 
-    private fun bigButton(context: Context, label: String, onClick: () -> Unit) = Button(context).apply {
-        text = label; textSize = 16f; setAllCaps(false)
-        minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
-        setPadding(8, 28, 8, 28)
-        setOnClickListener { onClick() }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        post { keepOnScreen() }
+    }
+
+    /** A taller page must not push the panel's bottom off the screen. */
+    private fun keepOnScreen() {
+        if (!isAttachedToWindow || height == 0) return
+        val maxY = screenH - bottomInset - height
+        val y = params.y.coerceIn(topInset, max(topInset, maxY))
+        if (y != params.y) {
+            params.y = y
+            try { wm.updateViewLayout(this, params) } catch (_: Exception) {}
+        }
+    }
+
+    /** Applies [block] to the settings, redraws the page and tells the service. Only one mode can be active. */
+    private fun choose(block: (Config) -> Config) {
+        config = block(config)
+        renderSettings()
+        callbacks.onConfigChanged(config)
+    }
+
+    private fun renderSettings() {
+        val ctx = context
+        modeRow.removeAllViews()
+        for ((mode, label) in MODES) {
+            modeRow.addView(Ui.pill(ctx, label, config.mode == mode, 11f, 54f) { choose { it.copy(mode = mode) } }, Ui.cell(ctx))
+        }
+        optionsBox.removeAllViews()
+        when (config.mode) {
+            Mode.NORMAL -> buildNormal()
+            Mode.ELO -> buildElo()
+            Mode.STRATEGY -> buildStrategy()
+            Mode.PLAYER -> buildPlayers()
+        }
+        analysisHolder.removeAllViews()
+        val seconds = "${config.analysisMs / 1000}.${(config.analysisMs % 1000) / 100}"
+        analysisHolder.addView(
+            Ui.pill(ctx, "\u23F1 An\u00E1lisis: $seconds s  \u25B8 (m\u00E1s tiempo = jugada m\u00E1s precisa)", false, 12f, 40f) {
+                val list = Analysis.presetsMs
+                val next = list[(list.indexOf(config.analysisMs) + 1) % list.size]
+                choose { it.copy(analysisMs = next) }
+            },
+            Ui.cell(ctx)
+        )
+    }
+
+    private fun buildNormal() {
+        optionsBox.addView(Ui.caption(context, "\uD83C\uDFAF Mejor jugada del motor (Stockfish), sin l\u00EDmite de fuerza."))
+    }
+
+    private fun buildElo() {
+        val ctx = context
+        optionsBox.addView(Ui.caption(ctx, "\uD83D\uDCCA El consejo juega como un jugador de este ELO (escala de Stockfish, m\u00EDn. ${Elo.MIN}; no es la de Chess.com)."))
+        val presets = Ui.row(ctx)
+        for (e in Elo.presets) {
+            presets.addView(Ui.pill(ctx, "$e", config.elo == e, 12f, 42f) { choose { it.copy(elo = e) } }, Ui.cell(ctx))
+        }
+        optionsBox.addView(presets)
+        val step = Ui.row(ctx)
+        step.addView(Ui.pill(ctx, "\u221250", false, 16f, 44f) { choose { it.copy(elo = (it.elo - 50).coerceIn(Elo.MIN, Elo.MAX)) } }, Ui.cell(ctx, 1f))
+        val value = TextView(ctx).apply {
+            text = "\uD83D\uDCCA ELO ${config.elo}"
+            setTextColor(Brand.GOLD)
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        step.addView(value, Ui.cell(ctx, 2f))
+        step.addView(Ui.pill(ctx, "+50", false, 16f, 44f) { choose { it.copy(elo = (it.elo + 50).coerceIn(Elo.MIN, Elo.MAX)) } }, Ui.cell(ctx, 1f))
+        optionsBox.addView(step)
+    }
+
+    private fun buildStrategy() {
+        val ctx = context
+        val items = Strategies.all.mapIndexed { i, s ->
+            Ui.pill(ctx, "${s.emoji}\n${s.name}", config.strategyIndex == i, 12f, 52f) { choose { it.copy(strategyIndex = i) } }
+        }
+        addGrid(items, 3)
+        val s = config.strategy
+        optionsBox.addView(Ui.caption(ctx, "${s.emoji} ${s.name}: ${s.tagline}."))
+        if (s.kind == StrategyKind.GAMBIT) {
+            val lines = OpeningBook.linesFor(playerWhite)
+            val current = lines.firstOrNull { it.id == config.gambitId }
+            val label = "\uD83D\uDCD6 Gambito: ${current?.name ?: "autom\u00E1tico"}  \u25B8"
+            optionsBox.addView(Ui.pill(ctx, label, false, 12f, 42f) {
+                val ids: List<String?> = listOf<String?>(null) + lines.map { it.id }
+                val next = ids[(ids.indexOf(current?.id) + 1) % ids.size]
+                choose { it.copy(gambitId = next) }
+            }, Ui.cell(ctx))
+            optionsBox.addView(Ui.caption(ctx, "Lista seg\u00FAn tu color (${if (playerWhite) "blancas" else "negras"}). Si el rival se sale del libro, sigue con sacrificios razonables."))
+        }
+        if (s.kind == StrategyKind.STALEMATE) {
+            optionsBox.addView(Ui.caption(ctx, "Solo detecta ahogados inmediatos (a una jugada); no los fuerza desde lejos."))
+        }
+    }
+
+    private fun buildPlayers() {
+        val ctx = context
+        val items = Personas.all.mapIndexed { i, p ->
+            Ui.pill(ctx, "${p.emoji}\n${p.name}", config.personaIndex == i, 11f, 52f) { choose { it.copy(personaIndex = i) } }
+        }
+        addGrid(items, 4)
+        val p = config.persona
+        optionsBox.addView(Ui.caption(ctx, "${p.emoji} ${p.name}: ${p.tagline}.\nEstilo aproximado (reglas hechas a mano sobre Stockfish); no es una copia de su juego real."))
+    }
+
+    private fun addGrid(items: List<TextView>, perRow: Int) {
+        val ctx = context
+        var i = 0
+        while (i < items.size) {
+            val row = Ui.row(ctx)
+            for (k in 0 until perRow) {
+                val v: View = if (i + k < items.size) items[i + k] else Ui.spacer(ctx)
+                row.addView(v, Ui.cell(ctx))
+            }
+            optionsBox.addView(row)
+            i += perRow
+        }
+    }
+
+    companion object {
+        private const val PAGE_GAME = 0
+        private const val PAGE_SETTINGS = 1
+        private val MODES = listOf(
+            Mode.NORMAL to "\uD83C\uDFAF\nNormal",
+            Mode.ELO to "\uD83D\uDCCA\nELO",
+            Mode.STRATEGY to "\uD83C\uDFAD\nEstrategia",
+            Mode.PLAYER to "\uD83D\uDC64\nJugadores"
+        )
     }
 }

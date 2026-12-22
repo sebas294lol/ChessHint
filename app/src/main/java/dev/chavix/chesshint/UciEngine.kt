@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 /** Minimal UCI wrapper around an engine executable (Stockfish packaged as libstockfish.so). */
-class UciEngine(private val exe: File) {
+class UciEngine(private val exe: File) : Analyser {
     private var proc: Process? = null
     private var reader: BufferedReader? = null
     private var writer: OutputStreamWriter? = null
@@ -67,33 +67,79 @@ class UciEngine(private val exe: File) {
         }
     }
 
-    /** Best move in UCI notation ("e2e4"), or null if the engine failed or found none. */
+    /** Sends strength/MultiPV options before a search and waits until the engine has applied them. */
+    private fun configure(multiPv: Int, elo: Int?): Boolean {
+        send("setoption name MultiPV value ${multiPv.coerceIn(1, 40)}")
+        if (elo != null) {
+            send("setoption name UCI_LimitStrength value true")
+            send("setoption name UCI_Elo value ${elo.coerceIn(ELO_MIN, ELO_MAX)}")
+        } else {
+            send("setoption name UCI_LimitStrength value false")
+        }
+        send("isready")
+        return waitFor("readyok", 3000)
+    }
+
+    /** Reads engine output until "bestmove", keeping the deepest non-bound line of every MultiPV index. */
+    private fun readSearch(r: BufferedReader): SearchResult? {
+        val byIndex = HashMap<Int, Uci.Info>()
+        var line = r.readLine()
+        while (line != null) {
+            if (line.startsWith("bestmove")) {
+                val best = line.split(' ').getOrNull(1)?.takeIf { it != "(none)" }
+                val lines = byIndex.entries.sortedBy { it.key }.map { Candidate(it.value.move, it.value.cp) }
+                return SearchResult(best, lines)
+            }
+            val info = Uci.parseInfo(line)
+            if (info != null && !info.bound) {
+                val old = byIndex[info.multipv]
+                if (old == null || info.depth >= old.depth) byIndex[info.multipv] = info
+            }
+            line = r.readLine()
+        }
+        return null
+    }
+
     @Synchronized
-    fun bestMove(fen: String, movetimeMs: Int): String? {
+    override fun search(fen: String, movetimeMs: Int, multiPv: Int, elo: Int?): SearchResult? {
+        if (start() != null) return null
+        val r = reader ?: return null
+        return try {
+            if (!configure(multiPv, elo)) { // a reader stuck on the old wait would eat the next answer: restart
+                proc?.destroy(); proc = null
+                return null
+            }
+            send("position fen $fen")
+            send("go movetime $movetimeMs")
+            runWithTimeout(r, movetimeMs + 3000L)
+        } catch (e: Exception) {
+            proc?.destroy(); proc = null
+            null
+        }
+    }
+
+    @Synchronized
+    override fun hasLegalMoves(fen: String): Boolean? {
         if (start() != null) return null
         val r = reader ?: return null
         return try {
             send("position fen $fen")
-            send("go movetime $movetimeMs")
-            val task = pool.submit(Callable<String?> {
-                var line = r.readLine()
-                while (line != null) {
-                    if (line.startsWith("bestmove")) {
-                        return@Callable line.split(' ').getOrNull(1)?.takeIf { it != "(none)" }
-                    }
-                    line = r.readLine()
-                }
-                null
-            })
-            try {
-                task.get(movetimeMs + 3000L, TimeUnit.MILLISECONDS)
-            } catch (e: TimeoutException) {
-                task.cancel(true)
-                proc?.destroy(); proc = null // restarted on the next call
-                null
-            }
+            send("go depth 1")
+            val res = runWithTimeout(r, 4000L) ?: return null
+            res.best != null
         } catch (e: Exception) {
             proc?.destroy(); proc = null
+            null
+        }
+    }
+
+    private fun runWithTimeout(r: BufferedReader, timeoutMs: Long): SearchResult? {
+        val task = pool.submit(Callable<SearchResult?> { readSearch(r) })
+        return try {
+            task.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            task.cancel(true)
+            proc?.destroy(); proc = null // restarted on the next call
             null
         }
     }
@@ -108,5 +154,8 @@ class UciEngine(private val exe: File) {
     companion object {
         const val THREADS = 2
         const val HASH_MB = 64
+        // Stockfish 16/17 range for UCI_Elo. Older builds clamp the value themselves.
+        const val ELO_MIN = Elo.MIN
+        const val ELO_MAX = Elo.MAX
     }
 }

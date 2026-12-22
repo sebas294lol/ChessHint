@@ -75,16 +75,43 @@ class Recognizer {
         return out
     }
 
-    /** Learns templates from the starting position. Returns null on success, otherwise the error text. */
-    fun learn(px: IntArray, side: Int, whiteAtBottom: Boolean): String? {
+    /** [whiteAtBottom] is the orientation actually used; [autoDetected] tells whether the picture decided it. */
+    class LearnResult(val error: String?, val whiteAtBottom: Boolean, val autoDetected: Boolean)
+
+    private fun meanOf(v: FloatArray): Float {
+        var s = 0f
+        for (x in v) s += x
+        return s / v.size
+    }
+
+    /**
+     * Learns templates from the starting position. The orientation is read from the picture (white pieces are
+     * brighter than black ones, so the bright side of the board is White); [hint] is used only when that is unclear.
+     */
+    fun learn(px: IntArray, side: Int, hint: Boolean): LearnResult {
+        val feats = Array(64) { extract(px, side, it % 8, it / 8) } // screen cell (col = i % 8, row = i / 8)
+        var top = 0f
+        var bottom = 0f
+        for (col in 0 until 8) {
+            top += meanOf(feats[col]) + meanOf(feats[8 + col])
+            bottom += meanOf(feats[48 + col]) + meanOf(feats[56 + col])
+        }
+        val diff = bottom - top
+        val auto: Boolean? = when {
+            diff > ORIENTATION_MIN -> true
+            diff < -ORIENTATION_MIN -> false
+            else -> null
+        }
+        val white = auto ?: hint
+
         val fresh = ArrayList<Sample>()
         var emptyMax = 0f
         var pieceMin = Float.MAX_VALUE
         for (row in 0 until 8) {
             for (col in 0 until 8) {
-                val idx = Chess.cellToIndex(col, row, whiteAtBottom)
+                val idx = Chess.cellToIndex(col, row, white)
                 val expected = Chess.startPieceAt(idx % 8, idx / 8)
-                val v = extract(px, side, col, row)
+                val v = feats[row * 8 + col]
                 val e = energy(v)
                 if (expected == ' ') {
                     if (e > emptyMax) emptyMax = e
@@ -95,38 +122,55 @@ class Recognizer {
             }
         }
         if (emptyMax >= pieceMin * 0.8f) {
-            return "no se separan casillas vacías de piezas (vacía max=%.3f, pieza min=%.3f): revisa el recuadro del tablero y que sea la posición inicial".format(emptyMax, pieceMin)
+            val msg = "no se separan casillas vacías de piezas (vacía max=%.3f, pieza min=%.3f): revisa el recuadro del tablero y que sea la posición inicial".format(emptyMax, pieceMin)
+            return LearnResult(msg, white, auto != null)
         }
         samples.clear()
         samples.addAll(fresh)
         emptyThreshold = (emptyMax + pieceMin) / 2f
-        return null
+        return LearnResult(null, white, auto != null)
     }
 
-    /** Reads the whole board. Result uses [Chess] indexing. */
-    fun readBoard(px: IntArray, side: Int, whiteAtBottom: Boolean): CharArray {
+    /**
+     * Reads the whole board. Result uses [Chess] indexing. Besides the nearest-template label of each square it
+     * keeps the distance to the best template of every label, which [repair] uses to fix impossible readings
+     * (a missing or duplicated king, pawns on the back ranks) instead of rejecting the whole frame.
+     *
+     * [prev] is the last trusted position. A piece changes into a different piece only when the new label is clearly
+     * closer than the old one, so glows and highlights cannot flip a king into a queen in a single frame.
+     */
+    fun readBoard(px: IntArray, side: Int, whiteAtBottom: Boolean, prev: CharArray? = null): CharArray {
         val board = CharArray(64) { ' ' }
+        val scores = arrayOfNulls<FloatArray>(64)
         for (row in 0 until 8) {
             for (col in 0 until 8) {
-                board[Chess.cellToIndex(col, row, whiteAtBottom)] = classify(extract(px, side, col, row))
+                val idx = Chess.cellToIndex(col, row, whiteAtBottom)
+                val v = extract(px, side, col, row)
+                if (energy(v) < emptyThreshold) continue
+                val d = FloatArray(LABELS.length) { Float.MAX_VALUE }
+                for (s in samples) {
+                    var dist = 0f
+                    for (i in v.indices) {
+                        val t = v[i] - s.v[i]
+                        dist += t * t
+                    }
+                    val li = LABELS.indexOf(s.label)
+                    if (li >= 0 && dist < d[li]) d[li] = dist
+                }
+                scores[idx] = d
+                board[idx] = bestLabel(d, white = null, excludeKing = false, excludePawn = false)
+                if (prev != null && prev.size == 64) {
+                    val p = prev[idx]
+                    if (p != ' ' && board[idx] != p) {
+                        val pi = LABELS.indexOf(p)
+                        val li = LABELS.indexOf(board[idx])
+                        if (pi >= 0 && li >= 0 && d[li] >= HYSTERESIS * d[pi]) board[idx] = p
+                    }
+                }
             }
         }
+        repair(board, scores)
         return board
-    }
-
-    private fun classify(v: FloatArray): Char {
-        if (energy(v) < emptyThreshold) return ' '
-        var best = ' '
-        var bestD = Float.MAX_VALUE
-        for (s in samples) {
-            var d = 0f
-            for (i in v.indices) {
-                val t = v[i] - s.v[i]
-                d += t * t
-            }
-            if (d < bestD) { bestD = d; best = s.label }
-        }
-        return best
     }
 
     fun save(file: File) {
@@ -165,6 +209,62 @@ class Recognizer {
     }
 
     companion object {
+        /** Index order of the per-label distance arrays: white KQRBNP, then black kqrbnp. */
+        const val LABELS = "KQRBNPkqrbnp"
+
+        /** Label with the smallest distance, optionally restricted to one color and/or without kings or pawns. */
+        fun bestLabel(d: FloatArray, white: Boolean?, excludeKing: Boolean, excludePawn: Boolean): Char {
+            var best = ' '
+            var bestD = Float.MAX_VALUE
+            for (i in LABELS.indices) {
+                val c = LABELS[i]
+                if (white != null && c.isUpperCase() != white) continue
+                if (excludeKing && (c == 'K' || c == 'k')) continue
+                if (excludePawn && (c == 'P' || c == 'p')) continue
+                if (d[i] < bestD) { bestD = d[i]; best = c }
+            }
+            return best
+        }
+
+        /**
+         * Fixes readings that cannot happen in a real game, using the template distances: pawns on the first or last
+         * rank become the closest non-pawn of their color; a missing king becomes the same-color piece that looks
+         * most like a king (a king in check has a red glow that easily confuses the match); a duplicated king keeps
+         * only the most king-like square. [scores] holds, per non-empty square, the distance to each label.
+         */
+        fun repair(board: CharArray, scores: Array<FloatArray?>) {
+            for (i in 0 until 64) {
+                val c = board[i]
+                val d = scores[i] ?: continue
+                if ((c == 'P' || c == 'p') && (i / 8 == 0 || i / 8 == 7)) {
+                    board[i] = bestLabel(d, c.isUpperCase(), excludeKing = false, excludePawn = true)
+                }
+            }
+            for (king in charArrayOf('K', 'k')) {
+                val white = king == 'K'
+                val ki = LABELS.indexOf(king)
+                val kings = (0 until 64).filter { board[it] == king }
+                if (kings.size > 1) {
+                    val keep = kings.minByOrNull { scores[it]?.get(ki) ?: Float.MAX_VALUE }
+                    for (sq in kings) {
+                        val d = scores[sq] ?: continue
+                        if (sq != keep) board[sq] = bestLabel(d, white, excludeKing = true, excludePawn = false)
+                    }
+                } else if (kings.isEmpty()) {
+                    val cand = (0 until 64)
+                        .filter { board[it] != ' ' && board[it].isUpperCase() == white && scores[it] != null }
+                        .minByOrNull { scores[it]!![ki] }
+                    if (cand != null) board[cand] = king
+                }
+            }
+        }
+
+        /** A new label must have under 60% of the old label's squared distance to replace it. */
+        const val HYSTERESIS = 0.6f
+
+        /** Sum of the mean brightness difference (bottom two rows minus top two rows) needed to trust the orientation. */
+        const val ORIENTATION_MIN = 0.4f
+
         const val G = 16
         const val INSET = 0.08f
         private const val MAGIC = 0x43483031 // "CH01"
