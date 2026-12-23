@@ -5,7 +5,7 @@ package dev.chavix.chesshint
  * Normal (best move), ELO (engine strength limit), Strategy (book/style/stalemate logic) or Player (style).
  */
 class Advisor(private val engine: Analyser) {
-    class Advice(val uci: String, val note: String)
+    class Advice(val uci: String, val note: String, val brilliant: Boolean = false)
 
     fun advise(board: CharArray, whiteToMove: Boolean, playerWhite: Boolean, config: Config, castling: String? = null): Advice? {
         val fen = Chess.toFen(board, whiteToMove, castling)
@@ -17,7 +17,19 @@ class Advisor(private val engine: Analyser) {
                 styled(board, whiteToMove, fen, config.analysisMs, p.style, "Estilo ${p.name}", 6)
             }
             Mode.STRATEGY -> strategy(board, whiteToMove, playerWhite, fen, config)
+            Mode.BRILLIANT -> hunter(board, whiteToMove, fen, config)
         }
+    }
+
+    /** Looks for a brilliant move (a sound sacrifice); without one it falls back to the engine's best move. */
+    private fun hunter(board: CharArray, white: Boolean, fen: String, config: Config): Advice? {
+        val res = engine.search(fen, config.analysisMs, Brilliant.MULTI_PV, null) ?: return null
+        val cands = candidatesOf(res)
+        if (cands.isEmpty()) return null
+        val found = Brilliant.find(board, white, cands)
+        if (found != null) return Advice(found.uci, found.describe(), brilliant = true)
+        val best = res.best ?: cands.maxByOrNull { it.cp }!!.uci
+        return Advice(best, "\uD83D\uDC8E Sin brillante en esta posici\u00F3n: mejor jugada")
     }
 
     private fun plain(fen: String, ms: Int, elo: Int?, label: String): Advice? {

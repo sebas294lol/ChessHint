@@ -275,6 +275,50 @@ object Chess {
         return k >= 0 && isAttacked(b, k, !white)
     }
 
+    /** Squares of every piece of the given color that attacks [sq] directly (sliders stop at the first piece). */
+    fun attackers(b: CharArray, sq: Int, byWhite: Boolean): List<Int> {
+        val out = ArrayList<Int>(4)
+        val f = sq % 8
+        val r = sq / 8
+        val pawn = if (byWhite) 'P' else 'p'
+        val knight = if (byWhite) 'N' else 'n'
+        val king = if (byWhite) 'K' else 'k'
+        val rook = if (byWhite) 'R' else 'r'
+        val bishop = if (byWhite) 'B' else 'b'
+        val queen = if (byWhite) 'Q' else 'q'
+        val pr = if (byWhite) r - 1 else r + 1
+        if (pr in 0..7) {
+            if (f > 0 && b[pr * 8 + f - 1] == pawn) out.add(pr * 8 + f - 1)
+            if (f < 7 && b[pr * 8 + f + 1] == pawn) out.add(pr * 8 + f + 1)
+        }
+        for (st in KNIGHT_STEPS) {
+            val nf = f + st[0]
+            val nr = r + st[1]
+            if (nf in 0..7 && nr in 0..7 && b[nr * 8 + nf] == knight) out.add(nr * 8 + nf)
+        }
+        for (df in -1..1) for (dr in -1..1) {
+            if (df == 0 && dr == 0) continue
+            val nf = f + df
+            val nr = r + dr
+            if (nf in 0..7 && nr in 0..7 && b[nr * 8 + nf] == king) out.add(nr * 8 + nf)
+        }
+        for (d in DIRS) {
+            val diagonal = d[0] != 0 && d[1] != 0
+            var nf = f + d[0]
+            var nr = r + d[1]
+            while (nf in 0..7 && nr in 0..7) {
+                val c = b[nr * 8 + nf]
+                if (c != ' ') {
+                    if (c == queen || (diagonal && c == bishop) || (!diagonal && c == rook)) out.add(nr * 8 + nf)
+                    break
+                }
+                nf += d[0]
+                nr += d[1]
+            }
+        }
+        return out
+    }
+
     /** Chebyshev distance between two squares. */
     fun distance(a: Int, b: Int): Int = max(abs(a % 8 - b % 8), abs(a / 8 - b / 8))
 }

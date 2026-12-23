@@ -557,10 +557,11 @@ class CaptureService : Service(), PanelView.Callbacks {
         adviceKey = key
         val showRect = r
         val bottom = whiteAtBottom
+        val brilliantMove = advice.brilliant
         main.post {
             if (ver == epoch.get()) {
                 arrowShown = true
-                arrow?.show(showRect, move, bottom)
+                arrow?.show(showRect, move, bottom, brilliantMove)
             }
         }
         status("${Chess.symbol(piece)} ${Chess.squareName(move.from)} \u2192 ${Chess.squareName(move.to)}\n${advice.note}")

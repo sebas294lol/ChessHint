@@ -4,7 +4,7 @@ App de Android que lee el tablero de la pantalla y dibuja una flecha con la mejo
 No toca la app de Chess.com ni su red: solo captura pantalla (MediaProjection), reconoce piezas por plantillas
 aprendidas de tu propio tema de piezas, y pinta un overlay.
 
-v0.7 (by chavixq, solo correcciones sobre la v0.6). Estado real: el código Kotlin se compiló con el compilador oficial contra Android 34 y las pruebas
+v0.8 (by chavixq). La v0.8 es la v0.7 más UNA sola cosa: el modo 💎 Brillante. Estado real: el código Kotlin se compiló con el compilador oficial contra Android 34 y las pruebas
 unitarias de la lógica pasan en JVM; NO se ha probado Gradle/AGP, el icono, el panel en pantalla ni nada en un móvil.
 Ver "Qué hay que verificar".
 
@@ -48,6 +48,10 @@ Si cambias de tema de piezas o tablero, repite "Aprender".
 - 📊 ELO: Stockfish con `UCI_LimitStrength`/`UCI_Elo` (1320–3190, escala de Stockfish, NO la de Chess.com). Presets y ±50.
 - 🎭 Estrategia: Ataque, Posicional, Cambios, Gambito (libro: Rey, Danés, Evans, Escocés, Smith-Morra, Dama, Blackmar-Diemer; Budapest, Albin, Englund, Letón; luego sacrificios razonables) y Ahogado (si vas peor busca un rey ahogado inmediato; si vas ganando evita ahogar sin querer).
 - 👤 Jugadores: Magnus, Fischer, Hikaru, Tal, Capablanca, Karpov, Kasparov. Es una caricatura: Stockfish propone varias jugadas casi igual de buenas y unas reglas hechas a mano (capturas, jaques, sacrificios, cambios, desarrollo…) eligen la que encaja con el estilo. No está aprendido de sus partidas.
+- 💎 Brillante (cazador): analiza 10 líneas y busca un sacrificio real (pierdes al menos 2 puntos de material según un intercambio estático en la casilla de llegada)
+  que el motor mantiene a ≤40 cp de la mejor jugada, sin ser una jugada perdedora (≥ -60 cp) y sin que ya estuvieras ganando claramente (torre o más de ventaja, o evaluación > +700 sin mate).
+  Si la hay, la flecha sale DORADA con el aviso ¡BRILLANTE!; si no, muestra la mejor jugada normal (flecha rosa). Es una aproximación propia: no es la clasificación de Chess.com
+  (sus umbrales no son públicos) y solo ve sacrificios de la pieza que se mueve (no los que dejan colgada otra pieza). No hay brillantes en todas las jugadas: en muchas posiciones no existe ninguno.
 - ⏱ Análisis: 0.6 / 1.2 / 2.5 s por jugada (más tiempo = más precisa).
 
 ## Foto de diagnóstico

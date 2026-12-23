@@ -26,7 +26,7 @@ data class Weights(
 /** [tolerance]: how many centipawns worse than the engine's best a move may be and still be considered. */
 data class Style(val tolerance: Int, val weights: Weights)
 
-enum class Mode { NORMAL, ELO, STRATEGY, PLAYER }
+enum class Mode { NORMAL, ELO, STRATEGY, PLAYER, BRILLIANT }
 
 enum class StrategyKind { ATTACK, POSITIONAL, TRADE, GAMBIT, STALEMATE }
 
@@ -136,5 +136,6 @@ data class Config(
         Mode.ELO -> "ELO $elo"
         Mode.STRATEGY -> "Estrategia: ${strategy.name}"
         Mode.PLAYER -> "Jugador: ${persona.name}"
+        Mode.BRILLIANT -> "Cazador de brillantes"
     }
 }

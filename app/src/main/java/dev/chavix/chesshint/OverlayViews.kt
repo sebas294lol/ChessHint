@@ -62,8 +62,11 @@ class ArrowView(context: Context) : View(context) {
         postDelayed(clearOutline, 3000)
     }
 
-    fun show(r: BoardRect, m: Move, whiteBottom: Boolean) {
+    fun show(r: BoardRect, m: Move, whiteBottom: Boolean, brilliant: Boolean = false) {
         rect = r; move = m; whiteAtBottom = whiteBottom
+        val main = (if (brilliant) Brand.GOLD else Brand.PINK) and 0x00FFFFFF or (0xDD shl 24)
+        fill.color = main
+        line.color = main
         invalidate()
     }
 
@@ -442,6 +445,7 @@ class PanelView(
             Mode.ELO -> buildElo()
             Mode.STRATEGY -> buildStrategy()
             Mode.PLAYER -> buildPlayers()
+            Mode.BRILLIANT -> buildBrilliant()
         }
         analysisHolder.removeAllViews()
         val seconds = "${config.analysisMs / 1000}.${(config.analysisMs % 1000) / 100}"
@@ -505,6 +509,12 @@ class PanelView(
         }
     }
 
+    private fun buildBrilliant() {
+        optionsBox.addView(Ui.caption(context,
+            "\uD83D\uDC8E Caza sacrificios buenos: si hay una jugada brillante la flecha sale dorada; si no, te da la mejor jugada normal. " +
+                "Aproximaci\u00F3n propia, no es la clasificaci\u00F3n de Chess.com."))
+    }
+
     private fun buildPlayers() {
         val ctx = context
         val items = Personas.all.mapIndexed { i, p ->
@@ -536,7 +546,8 @@ class PanelView(
             Mode.NORMAL to "\uD83C\uDFAF\nNormal",
             Mode.ELO to "\uD83D\uDCCA\nELO",
             Mode.STRATEGY to "\uD83C\uDFAD\nEstrategia",
-            Mode.PLAYER to "\uD83D\uDC64\nJugadores"
+            Mode.PLAYER to "\uD83D\uDC64\nJugadores",
+            Mode.BRILLIANT to "\uD83D\uDC8E\nBrillante"
         )
     }
 }
