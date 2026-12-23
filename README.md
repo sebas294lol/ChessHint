@@ -4,7 +4,7 @@ App de Android que lee el tablero de la pantalla y dibuja una flecha con la mejo
 No toca la app de Chess.com ni su red: solo captura pantalla (MediaProjection), reconoce piezas por plantillas
 aprendidas de tu propio tema de piezas, y pinta un overlay.
 
-v0.6 (by chavixq). Estado real: el código Kotlin se compiló con el compilador oficial contra Android 34 y las pruebas
+v0.7 (by chavixq, solo correcciones sobre la v0.6). Estado real: el código Kotlin se compiló con el compilador oficial contra Android 34 y las pruebas
 unitarias de la lógica pasan en JVM; NO se ha probado Gradle/AGP, el icono, el panel en pantalla ni nada en un móvil.
 Ver "Qué hay que verificar".
 
@@ -29,8 +29,18 @@ Con Android Studio: abre la carpeta, deja el `.so` en la ruta de arriba y ejecut
 4. Pulsa "Aprender": lee las piezas de la posición inicial y detecta tu color mirando la imagen (si no puede, usa "Abajo").
 5. Juega. Cuando sea tu turno aparece la flecha rosa (círculo cian en la casilla de origen). El turno se deduce de quién movió; "Turno" lo corrige.
 
-El panel nace abajo; arrastra el título (solo vertical) o tócalo para plegarlo. Si tapa el tablero, la app lo oculta un instante en cada captura.
+El panel se coloca solo junto al tablero (arriba o abajo, nunca encima) y se pliega a la cabecera si no cabe; arrastra el título (solo vertical) o tócalo para plegarlo.
+Si lo pones encima del tablero la app no captura (muestra un aviso) en vez de leerse a sí misma; al pulsar Aprender/Foto se aparta sola.
 Si cambias de tema de piezas o tablero, repite "Aprender".
+
+## Qué cambia en la v0.7 (solo bugfixes)
+
+- El lector reconoce las piezas por su silueta, no por el color de la casilla: antes una torre blanca sobre casilla clara se parecía más a la torre negra
+  que a la blanca en casilla oscura, y las casillas resaltadas (última jugada, jaque) se leían mal. Hay que pulsar "Aprender" una vez tras actualizar
+  (las plantillas viejas se descartan).
+- El panel no se oculta nunca para capturar (era el parpadeo) y no tapa el tablero.
+- La flecha ya no parpadea: se vigila el tablero sin quitarla y solo se oculta si algo cambió.
+- Si el rey que no mueve aparece en jaque, el turno estaba mal: se corrige solo en lugar de aconsejar al bando equivocado.
 
 ## Modos (pestaña ⚙️): solo uno activo a la vez
 

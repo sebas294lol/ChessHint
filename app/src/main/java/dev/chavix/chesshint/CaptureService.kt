@@ -78,6 +78,9 @@ class CaptureService : Service(), PanelView.Callbacks {
     private var castling = "KQkq"
     @Volatile private var manualRect = false
     @Volatile private var arrowShown = false
+    /** Coarse picture of the board taken while the arrow is shown; a change in it triggers a clean read. */
+    private var arrowSig: IntArray? = null
+    private var overlapNoted = false
 
     private var frameBmp: Bitmap? = null
     private var pixels: IntArray? = null
@@ -215,7 +218,9 @@ class CaptureService : Service(), PanelView.Callbacks {
         val p = PanelView(this, pp, wm, screenH, top, navigationBarHeight(), this)
         p.setConfig(config, whiteAtBottom)
         p.setState(whiteAtBottom, sideWhite, paused)
-        p.placeAtBottom() // the board is usually in the upper part of the screen; drag the header to move it
+        val known = rect
+        // Next to the board when it is known (never over it); otherwise at the bottom: drag the header to move it.
+        if (known == null || !p.fitAround(known, true)) p.placeAtBottom()
         wm.addView(p, pp)
         panel = p; panelParams = pp
     }
@@ -279,6 +284,7 @@ class CaptureService : Service(), PanelView.Callbacks {
 
     private fun clearArrow() {
         arrowShown = false
+        arrowSig = null
         main.post { arrow?.clear() }
     }
 
@@ -293,6 +299,11 @@ class CaptureService : Service(), PanelView.Callbacks {
         if (rect == null) { status("Primero necesito el tablero: pulsa Auto o Tablero."); return }
         snapshotRequested = true
         status("\uD83D\uDCF8 Guardando foto del tablero\u2026")
+    }
+
+    override fun onPanelResized() {
+        val r = rect ?: return
+        panel?.fitAround(r, false) // a size change the user made: move it aside if possible, never fold it
     }
 
     override fun onConfigChanged(config: Config) {
@@ -314,6 +325,7 @@ class CaptureService : Service(), PanelView.Callbacks {
                 rect = r
                 manualRect = true
                 saveRect(r)
+                panel?.fitAround(r, true)
                 resetTracking()
                 status("Tablero: x=${r.left} y=${r.top} lado=${r.side}. " + nextStepHint())
             } else {
@@ -368,8 +380,8 @@ class CaptureService : Service(), PanelView.Callbacks {
     private fun panelOverlaps(r: BoardRect): Boolean {
         val p = panel ?: return false
         val pp = panelParams ?: return false
-        val pw = p.measuredWidth
-        val ph = p.measuredHeight
+        val pw = if (p.width > 0) p.width else p.measuredWidth // what is really on screen
+        val ph = if (p.height > 0) p.height else p.measuredHeight
         if (pw == 0 || ph == 0) return false
         return pp.x < r.left + r.side && pp.x + pw > r.left && pp.y < r.top + r.side && pp.y + ph > r.top
     }
@@ -399,15 +411,39 @@ class CaptureService : Service(), PanelView.Callbacks {
             status("El recuadro del tablero queda fuera de la pantalla: vuelve a marcarlo."); return
         }
 
-        // While an arrow is on screen every capture hides it for a moment, so look less often then.
+        // The panel must never be over the board: the capture would read the panel instead of the pieces.
+        if (panelOverlaps(r)) {
+            if (learnRequested || snapshotRequested) {
+                // The player asked for a capture: make the panel small / move it aside, then capture next tick.
+                main.post { panel?.fitAround(r, true) }
+                return
+            }
+            if (!overlapNoted) {
+                overlapNoted = true
+                status("\uD83D\uDCD0 El panel tapa el tablero: pl\u00EDegalo (toca el t\u00EDtulo) o arr\u00E1stralo fuera del tablero.")
+            }
+            return
+        }
+        overlapNoted = false
+
         val now = SystemClock.uptimeMillis()
-        if (arrowShown && !learnRequested && !snapshotRequested && now < nextCaptureAt) return
-        val px = capturePixels(r) ?: return
-        nextCaptureAt = now + ARROW_POLL_MS
+        if (arrowShown && !learnRequested && !snapshotRequested) {
+            // The arrow is on screen: look at the board without hiding it (no blinking) and only do a clean read
+            // when the picture actually changed.
+            if (now < nextCaptureAt) return
+            nextCaptureAt = now + ARROW_POLL_MS
+            val quick = capturePixels(r, hideArrow = false) ?: return
+            val sig = BoardSignature.of(quick, r.side)
+            val last = arrowSig
+            arrowSig = sig
+            if (last == null || !BoardSignature.changed(last, sig)) return
+        }
+        val px = capturePixels(r, hideArrow = true) ?: return
 
         if (snapshotRequested) {
             snapshotRequested = false
             saveSnapshot(px, r)
+            main.post { panel?.restoreIfFits(r) }
             return
         }
 
@@ -418,6 +454,7 @@ class CaptureService : Service(), PanelView.Callbacks {
             if (error == null) {
                 if (res.whiteAtBottom != whiteAtBottom) { whiteAtBottom = res.whiteAtBottom; saveBottom() }
                 recognizer.save(templateFile)
+                main.post { panel?.restoreIfFits(r) }
                 sideWhite = true
                 castling = "KQkq"
                 resetTracking()
@@ -467,6 +504,21 @@ class CaptureService : Service(), PanelView.Callbacks {
             adviceKey = null
             refreshButtons()
             clearArrow()
+        }
+        // The side that is NOT to move can never be in check. If it is, the turn is wrong: fix it instead of
+        // advising the wrong side (e.g. a pawn move for a king that is in check).
+        val otherInCheck = Chess.inCheck(board, !sideWhite)
+        if (otherInCheck) {
+            if (Chess.inCheck(board, sideWhite)) {
+                if (adviceKey != key) {
+                    adviceKey = key
+                    status("\u26A0\uFE0F Lectura imposible: los dos reyes est\u00E1n en jaque. Pulsa Foto y m\u00E1ndamela.")
+                }
+                return
+            }
+            sideWhite = !sideWhite
+            adviceKey = null
+            refreshButtons()
         }
         if (adviceKey == key) return
 
@@ -568,33 +620,28 @@ class CaptureService : Service(), PanelView.Callbacks {
         manualRect = false
         saveRect(found)
         resetTracking()
-        main.post { arrow?.showOutline(found) }
+        main.post { arrow?.showOutline(found); panel?.fitAround(found, true) }
         status("Tablero: x=${found.left} y=${found.top} lado=${found.side} (marco verde). " + nextStepHint())
         return true
     }
 
-    /** Captures the board region. Hides the arrow first because the capture would otherwise include it. */
-    private fun capturePixels(r: BoardRect): IntArray? {
+    /**
+     * Captures the board region. With [hideArrow] the arrow (and the board outline) are hidden for a moment first,
+     * because the capture would otherwise include them. The panel is never hidden: it is kept off the board instead.
+     */
+    private fun capturePixels(r: BoardRect, hideArrow: Boolean): IntArray? {
         val rd = reader ?: return null
-        // The panel is only hidden when it actually covers the board; otherwise it stays visible (no flicker).
-        val hidePanel = panelOverlaps(r)
-        val hide = arrowShown || hidePanel || arrow?.hasOutline == true
+        val hide = hideArrow && (arrowShown || arrow?.hasOutline == true)
         if (hide) {
             while (true) { val stale = rd.acquireLatestImage() ?: break; stale.close() }
-            main.post {
-                arrow?.visibility = View.INVISIBLE
-                if (hidePanel) panel?.visibility = View.INVISIBLE
-            }
+            main.post { arrow?.visibility = View.INVISIBLE }
             SystemClock.sleep(HIDE_WAIT_MS)
         }
         var grabbed: Bitmap? = null
         try {
             grabbed = grabFrame(rd, requireFresh = hide)
         } finally {
-            if (hide) main.post {
-                arrow?.visibility = View.VISIBLE
-                panel?.visibility = View.VISIBLE
-            }
+            if (hide) main.post { arrow?.visibility = View.VISIBLE }
         }
         val bmp = grabbed ?: return null
 
@@ -660,6 +707,6 @@ class CaptureService : Service(), PanelView.Callbacks {
         private const val FRESH_FRAME_TIMEOUT_MS = 450L
         private const val AUTO_RETRY_MS = 10_000L
         private const val RETRY_MS = 2_000L
-        private const val ARROW_POLL_MS = 1_200L
+        private const val ARROW_POLL_MS = 600L
     }
 }

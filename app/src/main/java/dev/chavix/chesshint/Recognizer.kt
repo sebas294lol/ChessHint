@@ -10,8 +10,11 @@ import kotlin.math.abs
  *
  * It does not know what the Chess.com pieces look like. It learns them from a screenshot of the starting
  * position (the user's board theme and piece set), so nothing about the app's artwork is hard-coded.
- * Each square is reduced to a 16x16 grid of (gray - background gray), where the background is the median of
- * the square's outer ring. That makes the feature mostly independent of light/dark squares and highlights.
+ *
+ * Each square is described by the piece's SILHOUETTE, not by its pixel values: the outline of a piece has strong
+ * edges on any background, while squares (light, dark, last-move yellow, red check glow, legal-move dots) are
+ * smooth. So the region enclosed by strong edges is the piece, whatever square color it stands on. The feature
+ * is that silhouette plus the absolute gray inside it (white pieces are bright, black ones dark).
  */
 class Recognizer {
     private class Sample(val label: Char, val v: FloatArray)
@@ -24,65 +27,132 @@ class Recognizer {
     private fun gray(c: Int): Int =
         (((c shr 16) and 255) * 77 + ((c shr 8) and 255) * 151 + (c and 255) * 28) shr 8
 
+    /** How much of the square is covered by a piece (mean of the silhouette half of the feature). */
     private fun energy(v: FloatArray): Float {
         var s = 0f
-        for (x in v) s += abs(x)
-        return s / v.size
+        for (i in 0 until G * G) s += v[i]
+        return s / (G * G)
+    }
+
+    /** Mean signed brightness of the piece (second half of the feature): white pieces positive, black negative. */
+    private fun brightness(v: FloatArray): Float {
+        var s = 0f
+        for (i in G * G until 2 * G * G) s += v[i]
+        return s / (G * G)
     }
 
     /** [px] holds side*side ARGB pixels of the board; (col,row) is the grid cell, row 0 at the top. */
     fun extract(px: IntArray, side: Int, col: Int, row: Int): FloatArray {
         val cell = side / 8f
-        val x0 = col * cell
-        val y0 = row * cell
+        val inset = INSET * cell // keeps a sliver of the neighbouring square out of the edge detector
+        val x0 = col * cell + inset
+        val y0 = row * cell + inset
+        val span = cell - 2f * inset
 
-        fun at(x: Float, y: Float): Int {
-            val ix = (x0 + x).toInt().coerceIn(0, side - 1)
-            val iy = (y0 + y).toInt().coerceIn(0, side - 1)
-            return gray(px[iy * side + ix])
-        }
-
-        val ring = IntArray(32)
-        var n = 0
-        val lo = 0.03f * cell
-        val hi = 0.97f * cell
-        for (k in 0 until 8) {
-            val p = (0.04f + 0.92f * k / 7f) * cell
-            ring[n++] = at(p, lo); ring[n++] = at(p, hi)
-            ring[n++] = at(lo, p); ring[n++] = at(hi, p)
-        }
-        ring.sort()
-        val bg = (ring[15] + ring[16]) / 2f
-
-        val out = FloatArray(G * G)
-        val start = INSET * cell
-        val block = (1f - 2f * INSET) * cell / G
-        val steps = maxOf(1, (block / 2f).toInt())
-        for (gy in 0 until G) {
-            for (gx in 0 until G) {
+        // 1. the square as a W x W gray image (box average)
+        val g = FloatArray(W * W)
+        for (j in 0 until W) {
+            val iy0 = (y0 + span * j / W).toInt().coerceIn(0, side - 1)
+            val iy1 = maxOf(iy0 + 1, (y0 + span * (j + 1) / W).toInt()).coerceAtMost(side)
+            for (i in 0 until W) {
+                val ix0 = (x0 + span * i / W).toInt().coerceIn(0, side - 1)
+                val ix1 = maxOf(ix0 + 1, (x0 + span * (i + 1) / W).toInt()).coerceAtMost(side)
                 var sum = 0
-                for (sy in 0 until steps) {
-                    for (sx in 0 until steps) {
-                        sum += at(
-                            start + gx * block + (sx + 0.5f) * block / steps,
-                            start + gy * block + (sy + 0.5f) * block / steps
-                        )
-                    }
+                var n = 0
+                for (y in iy0 until iy1) for (x in ix0 until ix1) { sum += gray(px[y * side + x]); n++ }
+                g[j * W + i] = if (n > 0) sum.toFloat() / n else 0f
+            }
+        }
+
+        val mask = silhouette(g)
+
+        // 2. G x G blocks: silhouette coverage and mean gray inside it
+        val out = FloatArray(2 * G * G)
+        val f = W / G
+        for (by in 0 until G) {
+            for (bx in 0 until G) {
+                var cover = 0
+                var gsum = 0f
+                for (y in by * f until (by + 1) * f) for (x in bx * f until (bx + 1) * f) {
+                    if (mask[y * W + x]) { cover++; gsum += g[y * W + x] }
                 }
-                out[gy * G + gx] = (sum.toFloat() / (steps * steps) - bg) / 255f
+                val frac = cover.toFloat() / (f * f)
+                out[by * G + bx] = frac
+                out[G * G + by * G + bx] = if (cover > 0) frac * (gsum / cover / 255f - 0.5f) else 0f
             }
         }
         return out
     }
 
+    /**
+     * Pixels enclosed by strong edges (outline included), keeping only the biggest connected blob. Flat or softly
+     * shaded areas connected to the border of the square count as background, so highlights, glows and dots do not
+     * count, and neither do the small coordinate letters Chess.com prints in the corner squares.
+     */
+    private fun silhouette(g: FloatArray): BooleanArray {
+        val n = W * W
+        val edge = BooleanArray(n)
+        for (y in 0 until W) {
+            for (x in 0 until W) {
+                val gx = if (x in 1..W - 2) (g[y * W + x + 1] - g[y * W + x - 1]) / 2f else 0f
+                val gy = if (y in 1..W - 2) (g[(y + 1) * W + x] - g[(y - 1) * W + x]) / 2f else 0f
+                edge[y * W + x] = gx * gx + gy * gy > EDGE_GRADIENT * EDGE_GRADIENT
+            }
+        }
+        val wall = edge.copyOf() // edges thickened by one pixel so small gaps in an outline are closed
+        for (y in 0 until W) for (x in 0 until W) if (edge[y * W + x]) {
+            if (x > 0) wall[y * W + x - 1] = true
+            if (x < W - 1) wall[y * W + x + 1] = true
+            if (y > 0) wall[(y - 1) * W + x] = true
+            if (y < W - 1) wall[(y + 1) * W + x] = true
+        }
+
+        val stack = IntArray(n)
+        var sp = 0
+        val outside = BooleanArray(n)
+        fun seed(i: Int) { if (!wall[i] && !outside[i]) { outside[i] = true; stack[sp++] = i } }
+        for (k in 0 until W) { seed(k); seed((W - 1) * W + k); seed(k * W); seed(k * W + W - 1) }
+        while (sp > 0) {
+            val i = stack[--sp]
+            val x = i % W
+            val y = i / W
+            if (x > 0) seed(i - 1)
+            if (x < W - 1) seed(i + 1)
+            if (y > 0) seed(i - W)
+            if (y < W - 1) seed(i + W)
+        }
+
+        // biggest 8-connected blob of "not outside"
+        val label = IntArray(n)
+        var best = 0
+        var bestSize = 0
+        var next = 0
+        for (start in 0 until n) {
+            if (outside[start] || label[start] != 0) continue
+            next++
+            var size = 0
+            label[start] = next
+            stack[sp++] = start
+            while (sp > 0) {
+                val i = stack[--sp]
+                size++
+                val x = i % W
+                val y = i / W
+                for (dy in -1..1) for (dx in -1..1) {
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx < 0 || ny < 0 || nx >= W || ny >= W) continue
+                    val j = ny * W + nx
+                    if (!outside[j] && label[j] == 0) { label[j] = next; stack[sp++] = j }
+                }
+            }
+            if (size > bestSize) { bestSize = size; best = next }
+        }
+        return BooleanArray(n) { best != 0 && label[it] == best }
+    }
+
     /** [whiteAtBottom] is the orientation actually used; [autoDetected] tells whether the picture decided it. */
     class LearnResult(val error: String?, val whiteAtBottom: Boolean, val autoDetected: Boolean)
-
-    private fun meanOf(v: FloatArray): Float {
-        var s = 0f
-        for (x in v) s += x
-        return s / v.size
-    }
 
     /**
      * Learns templates from the starting position. The orientation is read from the picture (white pieces are
@@ -93,8 +163,8 @@ class Recognizer {
         var top = 0f
         var bottom = 0f
         for (col in 0 until 8) {
-            top += meanOf(feats[col]) + meanOf(feats[8 + col])
-            bottom += meanOf(feats[48 + col]) + meanOf(feats[56 + col])
+            top += brightness(feats[col]) + brightness(feats[8 + col])
+            bottom += brightness(feats[48 + col]) + brightness(feats[56 + col])
         }
         val diff = bottom - top
         val auto: Boolean? = when {
@@ -197,7 +267,7 @@ class Recognizer {
                 val loaded = ArrayList<Sample>(count)
                 repeat(count) {
                     val label = input.readChar()
-                    val v = FloatArray(G * G) { input.readFloat() }
+                    val v = FloatArray(2 * G * G) { input.readFloat() }
                     loaded.add(Sample(label, v))
                 }
                 samples.clear(); samples.addAll(loaded); emptyThreshold = thr
@@ -266,7 +336,12 @@ class Recognizer {
         const val ORIENTATION_MIN = 0.4f
 
         const val G = 16
-        const val INSET = 0.08f
-        private const val MAGIC = 0x43483031 // "CH01"
+        /** Working resolution of one square for the silhouette (a multiple of [G]). */
+        const val W = 48
+        /** Margin of the square that is ignored. */
+        const val INSET = 0.04f
+        /** Gray-level step per pixel (on the W x W image) that counts as an edge. */
+        const val EDGE_GRADIENT = 20f
+        private const val MAGIC = 0x43483032 // "CH02": features changed, old template files are refused
     }
 }

@@ -187,11 +187,15 @@ class PanelView(
         fun onSnapshot()
         fun onQuit()
         fun onConfigChanged(config: Config)
+        /** The panel changed size (page switched, folded, status text grew): the owner may need to re-place it. */
+        fun onPanelResized()
     }
 
     private var config = Config()
     private var playerWhite = true
     private var page = PAGE_GAME
+    /** True while the body is folded by [fitAround] (not by the user), so it can be unfolded again later. */
+    private var autoFolded = false
 
     private val statusView = TextView(context)
     private val body = LinearLayout(context)
@@ -282,6 +286,7 @@ class PanelView(
             setTextColor(Brand.TEXT)
             textSize = 13f
             maxLines = 6
+            minLines = 3 // a steady height: the panel must not jump around whenever the text changes length
             setPadding(Ui.dp(ctx, 10f), Ui.dp(ctx, 8f), Ui.dp(ctx, 10f), Ui.dp(ctx, 8f))
             background = Ui.shape(Brand.CARD, Ui.dp(ctx, 12f).toFloat())
             text = "Arrancando\u2026"
@@ -329,6 +334,54 @@ class PanelView(
         params.y = max(topInset, screenH - bottomInset - measuredHeight - Ui.dp(context, 8f))
     }
 
+    /**
+     * Moves the panel next to the board, never over it. With [allowCollapse] a panel that fits on neither side is
+     * folded to its header (the "small" form). Returns false when even that leaves it over the board.
+     */
+    fun fitAround(r: BoardRect, allowCollapse: Boolean): Boolean {
+        val gap = Ui.dp(context, 6f)
+        val maxY = screenH - bottomInset
+        var h = measuredPanelHeight()
+        var y = PanelPlacement.place(h, params.y, r.top, r.top + r.side, topInset, maxY, gap)
+        if (y == null && allowCollapse && body.visibility == VISIBLE) {
+            body.visibility = GONE
+            autoFolded = true
+            h = measuredPanelHeight()
+            y = PanelPlacement.place(h, params.y, r.top, r.top + r.side, topInset, maxY, gap)
+        }
+        if (y == null) return false
+        applyY(y)
+        return true
+    }
+
+    /** After a capture: unfolds the body again if it was folded automatically and there is room for it. */
+    fun restoreIfFits(r: BoardRect) {
+        if (!autoFolded || body.visibility == VISIBLE) return
+        body.visibility = VISIBLE
+        val gap = Ui.dp(context, 6f)
+        val y = PanelPlacement.place(measuredPanelHeight(), params.y, r.top, r.top + r.side, topInset, screenH - bottomInset, gap)
+        if (y == null) {
+            body.visibility = GONE
+        } else {
+            autoFolded = false
+            applyY(y)
+        }
+    }
+
+    private fun measuredPanelHeight(): Int {
+        measure(
+            MeasureSpec.makeMeasureSpec(params.width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(screenH, MeasureSpec.AT_MOST)
+        )
+        return measuredHeight
+    }
+
+    private fun applyY(y: Int) {
+        if (y == params.y) return
+        params.y = y
+        if (isAttachedToWindow) try { wm.updateViewLayout(this, params) } catch (_: Exception) {}
+    }
+
     // ------------------------------------------------------------------ internals
 
     private fun refreshLabels(whiteAtBottom: Boolean, sideWhite: Boolean, paused: Boolean) {
@@ -339,11 +392,13 @@ class PanelView(
     }
 
     private fun toggleCollapsed() {
+        autoFolded = false
         body.visibility = if (body.visibility == VISIBLE) GONE else VISIBLE
     }
 
     private fun selectPage(p: Int) {
         page = p
+        autoFolded = false
         body.visibility = VISIBLE
         gamePage.visibility = if (p == PAGE_GAME) VISIBLE else GONE
         settingsPage.visibility = if (p == PAGE_SETTINGS) VISIBLE else GONE
@@ -354,6 +409,7 @@ class PanelView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         post { keepOnScreen() }
+        if (oldh != 0 && oldh != h) post { callbacks.onPanelResized() }
     }
 
     /** A taller page must not push the panel's bottom off the screen. */
